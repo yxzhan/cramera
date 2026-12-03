@@ -173,6 +173,7 @@ VIEWER_PACKAGES = (
     PackageDirectory("packages/plugins/scene-builder"),
     PackageDirectory("packages/plugins/plan-builder", extra=Extra.BRIDGE),
     PackageDirectory("packages/plugins/scene-runs"),
+    PackageDirectory("packages/plugins/shared-sim"),
     PackageDirectory("packages/plugins/stored-runs", extra=Extra.BRIDGE),
 )
 """
