@@ -12,6 +12,10 @@
           "/opt/cramera/cramera/binder/start_viewer.sh",
           "{port}"
         ],
+        "request_headers_override": {
+          "Host": "localhost:{port}",
+          "Origin": "http://localhost:{port}"
+        },
         "timeout": 120,
         "absolute_url": false,
         "launcher_entry": {

@@ -38,14 +38,20 @@ demos run with; move it forward once `cramera-bridge` follows CRAM's main.
 
 ```bash
 docker build -f binder/Dockerfile -t cramera-binder .
-docker run --rm -p 8888:8888 -e CRAMERA_PUBLIC_ORIGIN=http://localhost:8888 \
-    cramera-binder start-notebook.py --IdentityProvider.token=''
+docker run --rm -p 8888:8888 cramera-binder start-notebook.py --IdentityProvider.token=''
 ```
 
-and open http://localhost:8888/cramera/?fullscreen. Behind another address, set
-`CRAMERA_PUBLIC_ORIGIN` to the origin people open, such as `https://cramera.example.org`;
-without it the viewer accepts pages of `https://jupyter.intel4coro.de`, where
-binder.intel4coro.de runs its servers, and of this machine only.
+and open http://localhost:8888/cramera/?fullscreen.
+
+The server proxy forwards every request to the viewer, plain or WebSocket, addressed to
+`localhost` (`request_headers_override` in `jupyter_server_proxy.json` sets its `Host`
+and `Origin`), from this machine's loopback, so the viewer takes the page for one of
+this machine: it may do all it does on localhost, such as saving and discarding live
+recordings, whatever address the page was opened at. Jupyter's login is what keeps
+others out; the viewer's own check of the page's origin no longer applies. To serve it
+the way a viewer serves other devices instead (watching, starting, stopping and
+stepping runs only), set `CRAMERA_PUBLIC_ORIGIN` to the origin people open, such as
+`https://cramera.example.org`, and leave the headers out of `jupyter_server_proxy.json`.
 
 ## Files
 
@@ -54,5 +60,5 @@ binder.intel4coro.de runs its servers, and of this machine only.
 | `Dockerfile` | The image; `CRAM_REF` and `SCENES_REF` choose other commits or branches. |
 | `ros_overlay.tsv`, `build_ros_overlay.sh` | The ROS packages of the robots and worlds, at the commits the CRAMERA phone server runs them with. |
 | `start_viewer.sh` | Starts the viewer on the port the server proxy gives it. |
-| `jupyter_server_proxy.json` | Registers the viewer with the server proxy and makes it the default page. |
+| `jupyter_server_proxy.json` | Registers the viewer with the server proxy (its requests and WebSockets addressed to localhost) and makes it the default page. |
 | `runs.json` | The robot runs the Runs tab offers. |
