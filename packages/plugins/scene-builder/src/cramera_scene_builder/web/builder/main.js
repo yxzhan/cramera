@@ -46,7 +46,4 @@ const environment = new BuilderEnvironment({
 });
 const page = new BuilderPage(document.getElementById('scene-builder'), environment);
 window.addEventListener('pagehide', () => page.dispose());
-page.start().catch((error) => {
-  document.documentElement.dataset.builderState = 'failed';
-  document.getElementById('scene-builder').append(Object.assign(document.createElement('p'), { className: 'status-line', textContent: error.message }));
-});
+page.start().catch((error) => page.fail(error.message));

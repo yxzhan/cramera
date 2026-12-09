@@ -346,9 +346,11 @@ export class PlanScene {
   /**
    * Show an environment bundle, or an empty floor.
    * @param {string|null} name The bundle's name, or null.
+   * @param {function(number, number): void=} onProgress Called with the loaded and the
+   *   requested files of the bundle.
    * @returns {Promise<void>} Settles once the environment is shown or failed.
    */
-  async showEnvironment(name) {
+  async showEnvironment(name, onProgress = () => {}) {
     this.#loading?.abort();
     this.#environment?.dispose();
     this.#environment = null;
@@ -358,7 +360,7 @@ export class PlanScene {
       return;
     }
     const loading = (this.#loading = new AbortController());
-    const loaded = await this.#loader.load(name, this.#view, this.#lighting, loading.signal, () => {}).catch((error) => {
+    const loaded = await this.#loader.load(name, this.#view, this.#lighting, loading.signal, onProgress).catch((error) => {
       if (!loading.signal.aborted) this.#listeners.onError(error);
       return null;
     });

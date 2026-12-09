@@ -3,7 +3,7 @@
  * `visualization_msgs/Marker`: arrows, boxes, spheres, cylinders, line strips and
  * lists, box and sphere lists, points and texts, at their poses in the world. A marker
  * that only moved is moved, not built again; one that follows a body is moved by every
- * state, and each topic's namespaces can be hidden.
+ * state, and each topic's namespaces can be hidden; some may start hidden.
  */
 
 import * as THREE from 'three';
@@ -338,7 +338,7 @@ function placeAlong(part, from, to, diameter) {
  * Free what a drawing holds, but the shapes all markers share.
  * @param {THREE.Object3D} holder A marker's drawing.
  */
-function dispose(holder) {
+export function disposeDrawing(holder) {
   holder.traverse((part) => {
     if (part.geometry && !SHARED_SHAPES.has(part.geometry)) part.geometry.dispose();
     part.material?.map?.dispose();
@@ -391,16 +391,29 @@ export class DebugMarkers {
   group = new THREE.Group();
 
   /**
-   * The drawn markers, by `markerKey`, each with its shape signature and namespace.
-   * @type {Map<string, {signature: string, namespace: string, holder: THREE.Object3D}>}
+   * The drawn markers, by `markerKey`, each with its shape signature, its namespace by
+   * `namespaceKey` and the namespace's name.
+   * @type {Map<string, {signature: string, namespace: string, name: string, holder: THREE.Object3D}>}
    */
   #drawn = new Map();
 
   /**
-   * The namespaces hidden, by `namespaceKey`; kept when the overlay changes.
+   * The namespaces a person hid, by `namespaceKey`; kept when the overlay changes.
    * @type {Set<string>}
    */
   #hidden = new Set();
+
+  /**
+   * The namespaces a person showed or hid, by `namespaceKey`.
+   * @type {Set<string>}
+   */
+  #chosen = new Set();
+
+  /**
+   * The names of the namespaces of any topic that are hidden until a person shows them.
+   * @type {Set<string>}
+   */
+  #hiddenByDefault = new Set();
 
   /**
    * The markers of the overlay shown.
@@ -480,10 +493,11 @@ export class DebugMarkers {
       }
       if (drawn) this.#remove(key);
       const holder = this.#builder.build(marker);
-      const namespace = namespaceKey(marker[MarkerKey.TOPIC], marker[MarkerKey.NAMESPACE]);
-      holder.visible = !this.#hidden.has(namespace);
+      const name = marker[MarkerKey.NAMESPACE];
+      const namespace = namespaceKey(marker[MarkerKey.TOPIC], name);
+      holder.visible = !this.#isHidden(namespace, name);
       this.group.add(holder);
-      this.#drawn.set(key, { signature, namespace, holder });
+      this.#drawn.set(key, { signature, namespace, name, holder });
     }
     for (const key of [...this.#drawn.keys()]) if (!kept.has(key)) this.#remove(key);
     this.#applyPlacement();
@@ -544,7 +558,7 @@ export class DebugMarkers {
     }
     return [...counts.entries()]
       .sort(([first], [second]) => first.localeCompare(second))
-      .map(([key, { topic, namespace, count }]) => new MarkerNamespace(topic, namespace, count, !this.#hidden.has(key)));
+      .map(([key, { topic, namespace, count }]) => new MarkerNamespace(topic, namespace, count, !this.#isHidden(key, namespace)));
   }
 
   /**
@@ -554,10 +568,33 @@ export class DebugMarkers {
    */
   setNamespaceShown(topic, namespace, shown) {
     const key = namespaceKey(topic, namespace);
+    this.#chosen.add(key);
     if (shown) this.#hidden.delete(key);
     else this.#hidden.add(key);
     for (const drawn of this.#drawn.values()) if (drawn.namespace === key) drawn.holder.visible = shown;
     this.#view.requestRender();
+  }
+
+  /**
+   * Hide the namespaces of these names in every topic until a person shows them, as
+   * those the viewer draws itself.
+   * @param {Array<string>} names The namespaces' names; none shows every namespace a
+   *   person did not hide.
+   */
+  hideByDefault(names) {
+    this.#hiddenByDefault = new Set(names);
+    for (const drawn of this.#drawn.values()) drawn.holder.visible = !this.#isHidden(drawn.namespace, drawn.name);
+    this.#view.requestRender();
+  }
+
+  /**
+   * @param {string} key A namespace's `namespaceKey`.
+   * @param {string} name Its name.
+   * @returns {boolean} Whether its markers are hidden: by a person, or by default
+   *   unless a person showed them.
+   */
+  #isHidden(key, name) {
+    return this.#hidden.has(key) || (!this.#chosen.has(key) && this.#hiddenByDefault.has(name));
   }
 
   /**
@@ -566,7 +603,7 @@ export class DebugMarkers {
   #remove(key) {
     const { holder } = this.#drawn.get(key);
     holder.removeFromParent();
-    dispose(holder);
+    disposeDrawing(holder);
     this.#drawn.delete(key);
   }
 }

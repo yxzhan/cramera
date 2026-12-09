@@ -5,7 +5,7 @@ The scene bundles the viewer can show, from several scenes directories.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -16,7 +16,6 @@ from cramera.exceptions import UnknownScene
 from cramera_protocol.bundle.files import BundleFile, ScenesDirectoryFile
 from cramera_protocol.bundle.index import (
     InvalidSceneName,
-    ReservedSceneName,
     SceneIndex,
     SceneIndexEntry,
     SceneName,
@@ -219,18 +218,13 @@ class BundleEntryReader:
         :return: How the pickers offer the bundle: the labels a person gave win over
             the names the models carry.
         """
-        robot = description.robot_name or (
-            description.robot.name if description.robot is not None else ""
-        )
         environment = description.environment_name or (
             "+".join(model.name for model in description.models if not model.robot)
             or None
         )
-        return SceneIndexEntry(
-            name=self.bundle.name,
-            robot=robot,
+        return replace(
+            SceneIndexEntry.of_scene(self.bundle.name, description),
             environment=environment,
-            task=description.task,
         )
 
 
@@ -290,7 +284,7 @@ class SceneCatalog:
         :return: The directory whose bundle of that name is shown.
         :raises UnknownScene: When no directory holds a valid bundle of that name.
         """
-        reserved = name in {member.value for member in ReservedSceneName}
+        reserved = SceneName.is_reserved(name)
         if not reserved and not SceneName.is_valid(name):
             raise UnknownScene(name)
         sources = [SceneSource.LOCAL] if reserved else list(SceneSource)

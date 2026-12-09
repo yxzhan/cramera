@@ -13,11 +13,13 @@ from typing_extensions import Optional
 from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
 from cramph.composites import Sequence
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from cramph.statechart import Statechart
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
@@ -87,43 +89,43 @@ class SlidingBoxWorld:
         :return: A new world with the box above the table.
         """
         world = World()
-        root = Body(name=PrefixedName("map"))
+        root = Body(name=PrefixedName(name="map"))
         table = Body(
-            name=PrefixedName("table", "demo"),
+            name=PrefixedName(name="table", prefix="demo"),
             visual=ShapeCollection(
                 shapes=[
                     Box(
-                        scale=Scale(1.0, 0.6, 0.05),
-                        color=Color.from_rgba(0.6, 0.4, 0.2),
+                        scale=Scale(x=1.0, y=0.6, z=0.05),
+                        color=Color.from_rgba(red=0.6, green=0.4, blue=0.2),
                     )
                 ]
             ),
-            collision=ShapeCollection(shapes=[Box(scale=Scale(1.0, 0.6, 0.05))]),
+            collision=ShapeCollection(shapes=[Box(scale=Scale(x=1.0, y=0.6, z=0.05))]),
         )
         box = Body(
-            name=PrefixedName("box", "demo"),
+            name=PrefixedName(name="box", prefix="demo"),
             visual=ShapeCollection(
-                shapes=[Box(scale=Scale(BOX_SIZE, BOX_SIZE, BOX_SIZE))]
+                shapes=[Box(scale=Scale(x=BOX_SIZE, y=BOX_SIZE, z=BOX_SIZE))]
             ),
             collision=ShapeCollection(
-                shapes=[Box(scale=Scale(BOX_SIZE, BOX_SIZE, BOX_SIZE))]
+                shapes=[Box(scale=Scale(x=BOX_SIZE, y=BOX_SIZE, z=BOX_SIZE))]
             ),
         )
         with world.modify_world():
-            world.add_kinematic_structure_entity(root)
+            world.add_kinematic_structure_entity(kinematic_structure_entity=root)
             world.add_connection(
-                FixedConnection(
+                connection=FixedConnection(
                     parent=root,
                     child=table,
-                    parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
-                        0.0, 0.0, TABLE_HEIGHT - 0.025
+                    parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                        x=0.0, y=0.0, z=TABLE_HEIGHT - 0.025
                     ),
                 )
             )
             box_connection = Connection6DoF.create_with_dofs(
                 parent=root, child=box, world=world
             )
-            world.add_connection(box_connection)
+            world.add_connection(connection=box_connection)
         built = cls(world=world, table=table, box=box, box_connection=box_connection)
         built.move_box(BOX_HEIGHTS[0])
         return built
@@ -132,8 +134,10 @@ class SlidingBoxWorld:
         """
         :param height: The height the box's centre is moved to, above the table's centre.
         """
-        self.box_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-            0.0, 0.0, height, reference_frame=self.world.root
+        self.box_connection.origin = (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=0.0, y=0.0, z=height, reference_frame=self.world.root
+            )
         )
 
 
@@ -156,9 +160,9 @@ class BoxLowering(SucceedsOnObservingTrue, StatechartNode):
     The height the box is moved to.
     """
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         self.scene.move_box(self.height)
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
 
 
 # %% demo
@@ -172,17 +176,19 @@ def main() -> None:
     :raises SystemExit: With :data:`FAILURE_STATUS` when the demo is asked to fail.
     """
     scene = SlidingBoxWorld.build()
-    executor = KinematicallySimulatedPlanExecutor(StatechartContext(world=scene.world))
+    executor = KinematicallySimulatedPlanExecutor(
+        context=StatechartContext(world=scene.world)
+    )
     statechart = Statechart(context=executor.context)
     statechart.add_node(
-        Sequence(
+        node=Sequence(
             nodes=[
                 BoxLowering(name=f"lower to {height}", scene=scene, height=height)
                 for height in BOX_HEIGHTS
             ]
         )
     )
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     if FAILURE_ARGUMENT in sys.argv[1:]:
         sys.exit(FAILURE_STATUS)
     executor.execute()

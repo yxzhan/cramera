@@ -6,14 +6,19 @@
 import * as THREE from 'three';
 
 import { EventBus } from '../core/event-bus.js';
-import { fullscreenOf, layoutOf, liveAddressOf, panelOf, sceneAlone, sceneOf, withLive, withScene } from '../core/scene-address.js';
+import { describeRobotTask } from '../core/robot-task.js';
+import { fullscreenOf, layoutOf, liveAddressOf, panelOf, robotTaskOf, sceneAlone, sceneOf, withLive, withNewest, withScene } from '../core/scene-address.js';
 import { PageStatus } from '../core/page-status.js';
+import { SceneOffers } from '../core/scene-offers.js';
 import {
   Capability,
+  CollisionChecksKey,
   ExecutionRequestKey,
+  IndexEntryKey,
   LiveInfoKey,
   LiveRoute,
   LiveStateKey,
+  PageState,
   RecordingState,
   RecordingStatusKey,
   SceneKey,
@@ -37,6 +42,7 @@ import { QuerySlot } from '../panels/query-slot.js';
 import { COLUMNS, PaneSplit, ROWS } from './pane-split.js';
 import { CameraFollow } from '../scene/camera-follow.js';
 import { CinematicCamera, ShotPlan } from '../scene/cinematic-camera.js';
+import { CollisionChecks } from '../scene/collision-checks.js';
 import { DebugMarkers } from '../scene/debug-markers.js';
 import { FrameAxes, framesOf } from '../scene/frame-axes.js';
 import { ObjectLabels } from '../scene/object-labels.js';
@@ -54,6 +60,7 @@ import { KeyboardShortcuts, PlaybackActions } from './keyboard-shortcuts.js';
 import { PluginContext, PluginModules } from './plugin-modules.js';
 import { ontologyAddress } from './ontology-page.js';
 import { ONTOLOGY_ROUTE, SCENE_PAGE, SiteHeader, ThemeSetting } from './site-header.js';
+import { RememberedView, ViewMemory } from './view-memory.js';
 
 /**
  * The screens on which the columns stack, as `styles/viewer.css` declares them; there
@@ -70,6 +77,22 @@ const STAGE_COLOR = '--stage';
  * The backdrop a filmed video gets when the page names none.
  */
 const DEFAULT_BACKDROP = '#050608';
+
+/**
+ * What the page says when no scenes directory holds a bundle and no plugin offers one.
+ */
+export const NO_SCENES_TEXT = 'No scenes found. Record a run or add a scenes directory.';
+
+/**
+ * What the page says when no scenes directory holds a bundle but a plugin offers scenes
+ * to make.
+ */
+export const NOTHING_SAVED_TEXT = 'No scene is saved yet; choose one the picker offers to make it.';
+
+/**
+ * Separates the sentences of a failure from the plugins' notes.
+ */
+const NOTE_SEPARATOR = ' ';
 
 // %% elements
 
@@ -228,7 +251,7 @@ export class Application {
   #clock = null;
 
   /**
-   * Cancels the scene being loaded when another is chosen.
+   * Cancels the scene being loaded when another is chosen; null once no scene loads.
    * @type {AbortController|null}
    */
   #loading = null;
@@ -304,6 +327,12 @@ export class Application {
    * @type {DebugMarkers|null}
    */
   #markers = null;
+
+  /**
+   * The collision checks of the live world or the recording, once the 3D view exists.
+   * @type {CollisionChecks|null}
+   */
+  #collisions = null;
 
   /**
    * Moves the camera with the robot, once the 3D view exists.
@@ -390,6 +419,13 @@ export class Application {
   #live = null;
 
   /**
+   * The address of the live publisher followed, as the page or the Live panel named it,
+   * or null while none is wanted.
+   * @type {string|null}
+   */
+  #liveAddress = null;
+
+  /**
    * Fetches a URL; `window.fetch` in the browser.
    * @type {function(string, Object=): Promise<Response>}
    */
@@ -408,10 +444,34 @@ export class Application {
   #choice = null;
 
   /**
+   * The scenes index, once read.
+   * @type {Object}
+   */
+  #index = {};
+
+  /**
+   * The scenes plugins offer to make when first opened.
+   * @type {SceneOffers}
+   */
+  #offers = new SceneOffers();
+
+  /**
    * The scene picker, once the scenes are known.
    * @type {ScenePickerView|null}
    */
   #picker = null;
+
+  /**
+   * What this tab remembers of the scene page.
+   * @type {ViewMemory}
+   */
+  #memory;
+
+  /**
+   * The view the tab remembered when the page started, until the first scene is shown.
+   * @type {RememberedView|null}
+   */
+  #remembered = null;
 
   /**
    * @param {PageElements} elements The page elements.
@@ -421,9 +481,11 @@ export class Application {
    * @param {function(string, Object=): Promise<Response>} fetch Fetches a URL.
    * @param {{setInterval: Function, clearInterval: Function}} timers Starts and stops timers.
    * @param {Storage|null} storage The browser's local storage, or null where it is refused.
+   * @param {ViewMemory} memory What the tab remembers of the scene page.
    */
-  constructor(elements, api, location, history, fetch, timers, storage) {
+  constructor(elements, api, location, history, fetch, timers, storage, memory = new ViewMemory(null)) {
     this.#elements = elements;
+    this.#memory = memory;
     this.#fetch = fetch;
     this.#timers = timers;
     this.#api = api;
@@ -440,7 +502,11 @@ export class Application {
     new PaneSplit(elements.split, elements.divider, COLUMNS, storage);
     new PaneSplit(elements.column, elements.rowDivider, ROWS, storage);
     this.#panels.onShow((panel) => this.#header.markCurrent(panel && !this.#panels.tabbed(panel) ? panel : SCENE_PAGE));
-    elements.popOut.addEventListener('click', () => window.open(sceneAlone(this.#location.href).href, '_blank', 'popup'));
+    elements.popOut.addEventListener('click', () => {
+      // the popped-out window starts with a copy of this tab's memory
+      this.rememberView();
+      window.open(sceneAlone(this.#location.href).href, '_blank', 'popup');
+    });
     this.#details = new DetailsPanel(elements.document);
     this.#sceneGraph = new SceneGraphPanel(elements.document, this.bus, (path) => ontologyAddress(api.url(ONTOLOGY_ROUTE), path));
     this.#perception = new PerceptionPanel(elements.document, this.bus);
@@ -475,12 +541,14 @@ export class Application {
       (inspecting) => this.#resolutions.holdScene(inspecting),
     );
     this.#liveBadge = new LiveBadge(elements.liveBadge, () => this.#panels.show(this.#livePanel.panel.identifier));
+    this.#offers.onChange(() => this.#offerScenes());
     this.bus.subscribe(ViewerEvent.LIVE_CONNECTED, (info) => this.#showLiveConnection(info));
     this.bus.subscribe(ViewerEvent.LIVE_DISCONNECTED, () => this.#showLiveConnection(null));
   }
 
   /**
-   * Load the viewer's information and scenes, then show the requested or default scene.
+   * Load the viewer's information and scenes, then show the requested scene, else the
+   * one the tab showed last, else the default scene.
    * @param {function(string): Promise<Object>} importModule Imports a plugin module by URL.
    * @returns {Promise<void>} Settles once the first scene is shown or has failed.
    */
@@ -491,24 +559,29 @@ export class Application {
     const layout = layoutOf(this.#location.href);
     if (layout) this.#elements.document.documentElement.dataset.layout = layout;
     if (fullscreenOf(this.#location.href)) new FirstGestureFullscreen(this.#elements.document);
-    const choice = new SceneChoice(index);
-    const requested = sceneOf(this.#location.href);
-    if (requested) choice.chooseScene(requested);
+    this.#remembered = this.#memory.recall();
+    const wanted = robotTaskOf(this.#location.href);
+    // a robot task picks its newest bundle itself; the remembered view continues if it is that one
+    const requested = sceneOf(this.#location.href) ?? (wanted ? null : this.#remembered?.scene);
+    const choice = new SceneChoice(index, requested, wanted);
     const liveAddress = liveAddressOf(this.#location.href);
-    if (!choice.scene && !liveAddress) {
-      this.#fail('No scenes found. Record a run or add a scenes directory.');
-      return;
-    }
+    this.#index = index;
     this.#choice = choice;
-    this.#picker = new ScenePickerView(this.#elements.picker, choice, (name) => {
-      this.disconnectLive();
-      this.show(name);
-    });
+    this.#picker = new ScenePickerView(
+      this.#elements.picker,
+      choice,
+      (name) => {
+        this.disconnectLive();
+        this.open(name);
+      },
+      () => this.#offers.notes(),
+    );
     this.#view = new SceneView(this.#elements.stage);
     this.#view.scene.add(this.#lighting.group);
     this.#labels = new ObjectLabels(this.#elements.stage, this.#view);
     this.#axes = new FrameAxes(this.#view);
     this.#markers = new DebugMarkers(this.#view, this.#elements.document);
+    this.#collisions = new CollisionChecks(this.#view, this.#elements.document);
     this.#follow = new CameraFollow(this.#view);
     this.#cinematic = new CinematicCamera(this.#view);
     this.#addLayers(this.#view);
@@ -537,13 +610,17 @@ export class Application {
       ),
     );
     this.#view.start((seconds) => this.#tick(seconds));
-    const context = new PluginContext(this.bus, this.#panels, this.#api, this.#view, this.#querySlot, info);
+    const context = new PluginContext(this.bus, this.#panels, this.#api, this.#view, this.#querySlot, info, this.#offers);
     await new PluginModules(importModule).register(info, context, (module) => this.#api.url(module));
     for (const part of [this.#sceneGraph, this.#perception, this.#segmind, this.#resolutions, this.#querySteps, this.#details, this.#livePanel]) this.#panels.add(part.panel);
     const panel = panelOf(this.#location.href);
     if (panel && this.#panels.identifiers().includes(panel)) this.#panels.show(panel);
-    if (liveAddress) this.connectLive(liveAddress);
+    if (liveAddress) this.connectLive(liveAddress, wanted);
+    else if (!choice.scene) this.#showNothingSaved();
     else await this.show(choice.scene);
+    if (!liveAddress && choice.missed && this.#scene?.name === choice.scene) {
+      this.#status.ready(`No scene shows ${describeRobotTask(wanted)}; showing ${choice.scene}`);
+    }
   }
 
   /**
@@ -555,14 +632,17 @@ export class Application {
     this.#loading?.abort();
     const loading = new AbortController();
     this.#loading = loading;
-    this.#status.loading(`Loading ${name}…`);
+    this.#status.loadingFiles(name);
+    this.#picker?.setBusy(true);
     this.bus.publish(ViewerEvent.SCENE_LOADING, name);
     const loader = new SceneLoader(this.#api);
-    const progress = (loaded, total) => this.#status.loading(`Loading ${name}: ${loaded} of ${total} files`);
+    const progress = (loaded, total) => this.#status.loadingFiles(name, loaded, total);
     const loaded = await loader.load(name, this.#view, this.#lighting, loading.signal, progress).catch((error) => {
       if (!loading.signal.aborted) this.#fail(`Could not show ${name}: ${error.message}`);
       return null;
     });
+    if (this.#loading === loading) this.#loading = null;
+    if (!loading.signal.aborted) this.#picker?.setBusy(false);
     if (!loaded) return;
     this.#highlights.clear();
     this.#scene?.dispose();
@@ -572,6 +652,8 @@ export class Application {
     this.#layers.showObjects(loaded.objects.named().map(({ key, name }) => new LayerObject(key, name)));
     this.#labels.show(loaded.objects.named().map(({ key, name }) => ({ name, frame: loaded.objects.holderOf(key) })));
     this.#axes.show(framesOf(loaded));
+    this.#collisions.showRecorded(this.#live ? null : loaded.collisionChecks);
+    this.#collisions.showFrame(0);
     this.#follow.reset(loaded.robotPosition());
     this.#layers.refresh();
     this.#clock = new PlaybackClock(loaded.frames.framesPerSecond, loaded.frames.frameCount);
@@ -584,15 +666,103 @@ export class Application {
     this.#perception.show(loaded, SceneKey.PLAN_TREES, (file) => this.#api.sceneFileUrl(loaded.name, file));
     this.#segmind.show(loaded);
     if (!this.#live) this.#querySteps.showRecorded(loaded.querySteps);
+    this.#continueView(name);
     this.#rememberScene(name);
     this.#elements.stageMessage.hidden = true;
-    const missing = loaded.missingFiles().length;
-    this.#status.ready(missing ? `Showing ${name}; ${missing} files could not be loaded (see Details)` : `Showing ${name}`);
+    this.#sayShown();
     this.bus.publish(ViewerEvent.SCENE_LOADED, loaded);
   }
 
   /**
-   * Show a bundle another part asked for, and let the scene picker show it as chosen.
+   * Say in the status line which scene the page shows, and how many of its files could
+   * not be loaded.
+   */
+  #sayShown() {
+    if (!this.#scene) {
+      this.#status.ready('Not following a live publisher; no scene is shown.');
+      return;
+    }
+    const name = this.#scene.name;
+    const missing = this.#scene.missingFiles().length;
+    this.#status.ready(missing ? `Showing ${name}; ${missing} files could not be loaded (see Details)` : `Showing ${name}`);
+  }
+
+  /**
+   * Show a bundle, or make the scene a plugin offers under its name and show it once
+   * made.
+   * @param {string} name The bundle's name.
+   * @returns {Promise<void>} Settles once the scene is shown, has failed or was replaced.
+   */
+  open(name) {
+    const offer = this.#offers.find(name);
+    return offer ? this.#make(offer) : this.show(name);
+  }
+
+  /**
+   * Make a scene a plugin offers, telling how far it is, then read the scenes index
+   * again, which now holds its bundle, and show the bundle unless another scene was
+   * chosen meanwhile; the bundle is then offered as saved.
+   * @param {import('../core/scene-offers.js').SceneOffer} offer The scene.
+   * @returns {Promise<void>} Settles once the scene is shown, has failed or was replaced.
+   */
+  async #make(offer) {
+    this.#loading?.abort();
+    const making = new AbortController();
+    this.#loading = making;
+    const label = offer.entry[IndexEntryKey.TASK] ?? offer.name;
+    this.#status.loading(`Making ${label}…`);
+    this.#picker?.setBusy(true);
+    const report = (text, progress = null) => {
+      if (!making.signal.aborted) this.#status.loading(text, progress);
+    };
+    const made = await offer
+      .make(report)
+      .then((name) => this.#api.scenes().then((index) => ({ name, index })))
+      .catch((error) => {
+        if (!making.signal.aborted) {
+          this.#picker?.setBusy(false);
+          this.#fail(`Could not make ${label}: ${error.message}`);
+        }
+        return null;
+      });
+    if (this.#loading === making) this.#loading = null;
+    if (!made) return;
+    this.#index = made.index;
+    this.#offerScenes();
+    if (making.signal.aborted) return;
+    this.#choice.chooseScene(made.name);
+    this.#picker.render();
+    await this.show(made.name);
+  }
+
+  /**
+   * Have the scene picker offer the scenes the plugins offer to make, with their notes.
+   */
+  #offerScenes() {
+    if (!this.#choice) return;
+    this.#choice.update(this.#index, this.#offers.offers().map((offer) => offer.entry));
+    this.#picker.render();
+    if (!this.#choice.scene && !this.#live) this.#showNothingSaved();
+  }
+
+  /**
+   * Say over the 3D view that no bundle is saved, and whether the picker offers scenes
+   * to make; without any, the page has failed and says the plugins' notes too, as the
+   * picker is hidden.
+   */
+  #showNothingSaved() {
+    if (!this.#choice.robots().length) {
+      this.#fail([NO_SCENES_TEXT, ...this.#offers.notes()].join(NOTE_SEPARATOR));
+      return;
+    }
+    this.#status.ready(NOTHING_SAVED_TEXT);
+    this.#elements.stageMessage.textContent = NOTHING_SAVED_TEXT;
+    this.#elements.stageMessage.hidden = false;
+  }
+
+  /**
+   * Show a bundle another part asked for, or make it where a plugin offers it, and let
+   * the scene picker show it as chosen.
    * @param {string} name The bundle's name.
    * @returns {Promise<void>} Settles once the scene is shown, has failed or was replaced.
    */
@@ -602,16 +772,21 @@ export class Application {
       return Promise.resolve();
     }
     this.#picker.render();
-    return this.show(name);
+    return this.open(name);
   }
 
   /**
    * Follow a live publisher: show its world and apply its states as they arrive; a page
-   * reads the publisher at the default address through the viewer.
+   * reads the publisher at the default address through the viewer. The tab forgets the
+   * view it remembered, so the scene page opened again does not go back to the scene
+   * shown before the run.
    * @param {string} address The publisher's address.
+   * @param {Object|null} wanted The robot task whose run to show, by `RobotTaskKey`, or
+   *   null to show whatever runs.
    */
-  connectLive(address) {
+  connectLive(address, wanted = null) {
     this.disconnectLive();
+    this.#memory.forget();
     const client = new LiveClient(this.#fetch, readAddressOf(address, this.#api.url(ViewerRoute.LIVE_RELAY)));
     this.#live = new LiveSession(
       client,
@@ -632,14 +807,30 @@ export class Application {
         (detected) => this.#segmind.showLive(detected),
         (overlay) => this.#showMarkers(overlay),
         (topics) => this.#livePanel.showMarkerTopics(topics),
+        (busy) => this.#showLiveBusy(busy),
+        (info) => this.#showOtherRun(info, address, wanted),
+        (checks) => this.#showCollisionChecks(checks),
       ),
+      wanted,
     );
+    this.#liveAddress = address;
     this.#livePanel.showConnecting(true, null, address);
     this.#liveBadge.show(LiveBadgeState.CONNECTING, address);
     this.#timeline.setLive(true, WAITING_NOTE);
-    this.#status.loading(`Waiting for the live publisher at ${address}…`);
-    this.#history.replaceState(null, '', withLive(this.#location.href, address));
+    this.#status.loading(wanted ? `Waiting for a run of ${describeRobotTask(wanted)} at ${address}…` : `Waiting for the live publisher at ${address}…`);
+    this.#history.replaceState(null, '', withLive(this.#location.href, address, wanted));
     this.#live.start();
+  }
+
+  /**
+   * @param {Object} info The information of a publisher running another robot task.
+   * @param {string} address The publisher's address.
+   * @param {Object} wanted The robot task whose run the page waits for, by `RobotTaskKey`.
+   */
+  #showOtherRun(info, address, wanted) {
+    const running = info[LiveInfoKey.ROBOT_TASK];
+    const other = running ? describeRobotTask(running) : 'a run that names no robot task';
+    this.#status.loading(`The publisher at ${address} runs ${other}; waiting for ${describeRobotTask(wanted)}…`);
   }
 
   /**
@@ -649,13 +840,18 @@ export class Application {
     if (!this.#live) return;
     this.#live.stop();
     this.#live = null;
+    this.#liveAddress = null;
     this.#resolutions.stop();
     this.#querySteps.stop();
     this.#markers?.clear();
+    this.#markers?.hideByDefault([]);
+    this.#collisions?.clear();
     this.#livePanel.showMarkerNamespaces([]);
     this.#livePanel.showConnecting(false, null);
     this.#elements.statusLine.dataset.live = 'false';
     this.#showLiveConnection(null);
+    // the line waited for the publisher, unless a scene still loads and will say so itself
+    if (this.#status.state === PageState.LOADING && !this.#loading) this.#sayShown();
   }
 
   /**
@@ -690,6 +886,17 @@ export class Application {
   }
 
   /**
+   * Draw a live publisher's newest collision checks instead of the debug markers that
+   * draw the same checks for RViz.
+   * @param {Object} checks The checks.
+   */
+  #showCollisionChecks(checks) {
+    this.#collisions.show(checks);
+    this.#markers.hideByDefault(checks[CollisionChecksKey.MARKER_NAMESPACES] ?? []);
+    this.#livePanel.showMarkerNamespaces(this.#markers.namespaces());
+  }
+
+  /**
    * @param {Object|null} info The publisher's information, or null when it stopped answering.
    */
   #showLiveConnection(info) {
@@ -705,6 +912,21 @@ export class Application {
     this.#livePanel.showConnecting(true, info);
     this.#elements.statusLine.dataset.live = String(Boolean(info));
     if (!info) this.#status.ready('The live publisher does not answer; showing the last state.');
+    else if (this.#live.showsScene) this.#status.ready(`The live publisher at ${this.#liveAddress} answers again.`);
+    else this.#status.loading(`Connected to the live publisher at ${this.#liveAddress}; waiting for the bundle of its world…`);
+  }
+
+  /**
+   * Say whether the live publisher is busy: it took the request for its information but
+   * did not answer it in time, so it is there and asked again, unlike a publisher that
+   * does not answer.
+   * @param {boolean} busy Whether it is busy.
+   */
+  #showLiveBusy(busy) {
+    if (!this.#live) return;
+    if (busy) this.#status.loading(`The live publisher at ${this.#liveAddress} is busy and did not answer in time; asking again…`);
+    else if (this.#live.info) this.#status.ready(`The live publisher at ${this.#liveAddress} answers again.`);
+    else this.#status.loading(`Waiting for the live publisher at ${this.#liveAddress}…`);
   }
 
   /**
@@ -780,6 +1002,7 @@ export class Application {
   #showFrame() {
     const frame = this.#clock.frame;
     this.#scene.showFrame(frame);
+    this.#collisions.showFrame(frame);
     const segment = this.#scene.frames.segmentAt(frame);
     this.#timeline.update(segment);
     const robot = this.#scene.robotPosition();
@@ -802,6 +1025,9 @@ export class Application {
         new ViewSwitch('Objects', () => this.#objectsShown, (shown) => this.#showObjects(shown)),
         new ViewSwitch('TF frames', () => this.#axes.shown, (shown) => this.#axes.setShown(shown)),
         new ViewSwitch('ROS markers', () => this.#markers.shown, (shown) => this.#markers.setShown(shown)),
+        new ViewSwitch('Collision checks', () => this.#collisions.shown, (shown) => this.#collisions.setShown(shown)),
+        new ViewSwitch('Collision labels', () => this.#collisions.labelsShown, (shown) => this.#collisions.setLabelsShown(shown)),
+        new ViewSwitch('Clear pairs', () => this.#collisions.clearShown, (shown) => this.#collisions.setClearShown(shown)),
         new ViewSwitch('Object labels', () => this.#labels.shown, (shown) => this.#labels.setShown(shown)),
         new ViewSwitch('Floor shadow', () => view.ground.visible, (shown) => view.showGround(shown)),
         new ViewSwitch('Ambient occlusion', () => view.ambientOcclusion, (enabled) => view.setAmbientOcclusion(enabled)),
@@ -842,12 +1068,40 @@ export class Application {
   }
 
   /**
-   * Put the shown scene into the page's address, so it can be shared and reloaded.
+   * Remember the shown scene with its camera and selection for this tab, as the page is
+   * left or popped out, so the scene page opened again continues where it was; a live
+   * run is not remembered, and starting one forgets what was.
+   */
+  rememberView() {
+    if (!this.#scene || this.#live) return;
+    const { camera, controls } = this.#view;
+    this.#memory.keep(new RememberedView(this.#scene.name, camera.position.toArray(), controls.target.toArray(), this.#picking.selection()));
+  }
+
+  /**
+   * Show the camera and selection the tab remembered, if the first scene shown is the
+   * one it remembered.
+   * @param {string} name The shown bundle's name.
+   */
+  #continueView(name) {
+    const remembered = this.#remembered;
+    this.#remembered = null;
+    if (remembered?.scene !== name) return;
+    this.#view.lookFrom(new THREE.Vector3(...remembered.position), new THREE.Vector3(...remembered.target));
+    if (remembered.selection) this.#picking.selectNamed(remembered.selection);
+  }
+
+  /**
+   * Put the shown scene and its robot task into the page's address, so it can be shared
+   * and reloaded; a scene shown as the newest of the robot task the address names is
+   * left out, so the address keeps meaning the newest.
    * @param {string} name The bundle's name.
    */
   #rememberScene(name) {
     if (this.#live) return;
-    this.#history.replaceState(null, '', withScene(this.#location.href, name));
+    const robotTask = this.#choice?.robotTaskOf(name) ?? null;
+    const newest = robotTask && this.#choice.isChosenAsNewest(name);
+    this.#history.replaceState(null, '', newest ? withNewest(this.#location.href, robotTask) : withScene(this.#location.href, name, robotTask));
   }
 
   /**

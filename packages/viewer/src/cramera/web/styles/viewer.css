@@ -121,6 +121,37 @@ button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 
 .empty { color: var(--text-muted); }
 
+/* %% waiting: one sign wherever a page waits for data (core/busy.js) - a turning ring
+   before the text and, where the amount is known, a bar along the lower edge */
+
+.busy::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.5em;
+  vertical-align: -0.12em;
+  border: 2px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: busy-turn 0.8s linear infinite;
+}
+.busy.busy-progress {
+  background-image: linear-gradient(var(--accent), var(--accent));
+  background-repeat: no-repeat;
+  background-position: left bottom;
+  background-size: calc(var(--progress, 0) * 100%) 3px;
+  transition: background-size 0.2s ease-out;
+}
+[aria-busy="true"] { cursor: progress; }
+@keyframes busy-turn { to { transform: rotate(360deg); } }
+@keyframes busy-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .busy::before { animation: busy-pulse 1.6s ease-in-out infinite; }
+  .busy.busy-progress { transition: none; }
+}
+
 /* %% a plain toolbar, for pages of plugins */
 
 .bar {
@@ -267,6 +298,10 @@ body.scene-page { display: flex; flex-direction: column; overflow: hidden; backg
 .picker > span::after { content: ":"; }
 .picker select { width: 100%; font-size: 12.5px; }
 .picker select:disabled { opacity: 1; color: var(--text-muted); }
+.scene-picker[data-filtered="true"] { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+.picker-all { align-self: end; font-size: 12.5px; white-space: nowrap; }
+.picker-notes { grid-column: 1 / -1; font-size: 12px; color: var(--warning); overflow-wrap: anywhere; }
+.picker-notes p { margin: 0; }
 
 /* %% stage */
 
@@ -742,7 +777,7 @@ body.scene-page { display: flex; flex-direction: column; overflow: hidden; backg
 /* %% phones: the pickers wrap, a phone on its side gives the stage the screen's height */
 
 @media (max-width: 560px) {
-  .scene-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scene-picker, .scene-picker[data-filtered="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scene-picker > .picker:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 

@@ -5,10 +5,12 @@ The models and free objects of a world written into a bundle.
 from __future__ import annotations
 
 import numpy
+import trimesh
 import pytest
 
 from cramera_bridge.exceptions import MissingMeshFile
-from cramera_bridge.export.assets import MeshFormat
+from cramera_bridge.export.assets import FileWork, MeshFormat
+from cramera_bridge.export.textures import TexturedSurface
 from cramera_bridge.export.world_models import (
     ENVIRONMENT_MODEL_NAME,
     ObjectFiles,
@@ -24,7 +26,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Milk,
     Table,
 )
-from semantic_digital_twin.world_description.connections import PrismaticConnection
+from semantic_digital_twin.world_description.connections import ScrewAxisConnection
 
 from ..dataset.worlds import (
     BRICKS_TEXTURE,
@@ -86,7 +88,7 @@ def test_the_bundle_names_the_class_of_each_entity(robot_world, robot_bundle):
         type(robot_world.robot.root)
     )
     assert classes.connections["pr2/torso_lift_joint"] == class_path(
-        PrismaticConnection
+        ScrewAxisConnection
     )
     assert classes.annotations == {
         str(part.name): class_path(type(part)) for part in parts
@@ -106,10 +108,14 @@ def test_a_free_object_is_named_with_its_class(kitchen, tmp_path):
 def test_the_bundle_names_the_annotations_of_the_environment(kitchen, tmp_path):
     with kitchen.world.modify_world():
         kitchen.world.add_semantic_annotation(
-            Table(name=PrefixedName("kitchen_table"), root=kitchen.table)
+            semantic_annotation=Table(
+                name=PrefixedName(name="kitchen_table"), root=kitchen.table
+            )
         )
         kitchen.world.add_semantic_annotation(
-            Milk(name=PrefixedName("milk_carton"), root=kitchen.milk)
+            semantic_annotation=Milk(
+                name=PrefixedName(name="milk_carton"), root=kitchen.milk
+            )
         )
     objects = WorldObjects(kitchen.world).objects()
     bundle = WorldModels(kitchen.world, tmp_path, MESH_DIRECTORY).write(objects, None)
@@ -214,9 +220,90 @@ def test_a_mesh_without_a_texture_is_copied(textured, tmp_path):
     assert (tmp_path / description.mesh).read_bytes() == UV_MAPPED_MESH.read_bytes()
 
 
+def test_textured_parts_keep_their_repeated_textures(textured, tmp_path):
+    """
+    Parts of one body whose mesh files carry their textures keep each texture repeating
+    across them, rather than squeezed into one combined image.
+    """
+    description = ObjectFiles(tmp_path).describe(
+        textured.tiled_floor,
+        "tiled_floor",
+        spawn_of(textured.world, textured.tiled_floor),
+    )
+    surface = WrittenSurface(tmp_path / description.mesh)
+    parts = list(trimesh.load_scene(str(surface.path)).geometry.values())
+    expected_uv = [shape.mesh.visual.uv for shape in textured.tiled_floor.visual.shapes]
+    assert surface.path.suffix == MeshFormat.GLB
+    assert [part.visual.uv.max() for part in parts] == [uv.max() for uv in expected_uv]
+    for part in parts:
+        assert numpy.array_equal(
+            numpy.asarray(part.visual.material.baseColorTexture.convert("RGB")),
+            WrittenSurface.pixels_of(BRICKS_TEXTURE),
+        )
+
+
 def test_a_body_without_shapes_gets_no_geometry_and_no_colour(kitchen, tmp_path):
     spawn = spawn_of(kitchen.world, kitchen.frame)
     description = ObjectFiles(tmp_path).describe(kitchen.frame, "frame", spawn)
     assert description.spawn == spawn
     assert (description.mesh, description.box, description.color) == (None,) * 3
     assert not tmp_path.joinpath(BundleFile.OBJECT_MESHES).exists()
+
+
+# %% file work set aside
+
+
+def bundle_files(directory):
+    """
+    :return: Every file below the directory by its relative path, with its content.
+    """
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("world_fixture", ["kitchen", "textured"])
+def test_file_work_set_aside_writes_the_same_bundle_once_done(
+    world_fixture, request, tmp_path
+):
+    world = request.getfixturevalue(world_fixture).world
+    objects = WorldObjects(world).objects()
+    drawn = [body for body in world.bodies if ObjectFiles.shapes_of(body)]
+
+    def write(directory, work):
+        models = WorldModels(world, directory, MESH_DIRECTORY, work).write(
+            objects, None
+        )
+        files = ObjectFiles(directory, work)
+        return models, [
+            files.describe(body, body.name.name, spawn_of(world, body))
+            for body in drawn
+        ]
+
+    at_once = write(tmp_path / "at_once", FileWork())
+    work = FileWork(deferred=True)
+    set_aside = write(tmp_path / "set_aside", work)
+    assert not (tmp_path / "set_aside").exists()
+    work.finish()
+    assert set_aside == at_once
+    assert bundle_files(tmp_path / "set_aside") == bundle_files(tmp_path / "at_once")
+
+
+def test_set_aside_file_work_reads_no_mesh_file_for_its_textures_until_done(
+    textured, tmp_path, monkeypatch
+):
+    told = []
+    of = TexturedSurface.of
+    monkeypatch.setattr(
+        TexturedSurface, "of", lambda shape: told.append(shape) or of(shape)
+    )
+    work = FileWork(deferred=True)
+    WorldModels(textured.world, tmp_path, MESH_DIRECTORY, work).write([], None)
+    drafted = len(told)
+    work.finish()
+    assert drafted == 0
+    assert len(told) == len(
+        [shape for body in textured.world.bodies for shape in body.visual.shapes]
+    )

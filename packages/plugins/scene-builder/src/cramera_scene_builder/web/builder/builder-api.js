@@ -5,6 +5,7 @@
 import {
   DraftRecordKey,
   ErrorKey,
+  ModelUploadParameter,
   SceneBuilderName,
   SceneBuilderRoute,
   TemplateParameter,
@@ -107,6 +108,17 @@ export class BuilderApi {
    */
   upload(file, format) {
     return this.#post(this.url(`${SceneBuilderRoute.POINT_CLOUDS}${format}`), file, null);
+  }
+
+  /**
+   * @param {Blob} file A URDF or USD model file.
+   * @param {string} format Its `ModelFormat` value.
+   * @param {string} name The name the library lists the model by.
+   * @returns {Promise<Object>} The URDF written from the model as the catalog lists it.
+   */
+  uploadModel(file, format, name) {
+    const query = new URLSearchParams({ [ModelUploadParameter.NAME]: name });
+    return this.#post(`${this.url(`${SceneBuilderRoute.MODELS}${format}`)}?${query}`, file, null);
   }
 
   /**

@@ -48,7 +48,7 @@ class PhysicsPositions:
         """
         positions = cls()
         for callback in ModelChangeCallback.all_callbacks_of_this_type_from_world(
-            world
+            world=world
         ):
             read = getattr(callback, PHYSICS_POSITIONS_READER, None)
             if read is not None:

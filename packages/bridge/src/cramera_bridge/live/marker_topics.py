@@ -46,6 +46,23 @@ class DefaultMarkerTopic(StrEnum):
     """
 
 
+class CollisionMarkerNamespace(StrEnum):
+    """
+    The marker namespaces CRAM's ``CollisionVisualizationMarkerPublisher`` draws the
+    collision checks in by default, on :attr:`DefaultMarkerTopic.SEMANTIC_WORLD`.
+    """
+
+    LINES = "__closest_points__"
+    """
+    The line between the closest points of each checked pair.
+    """
+
+    LABELS = "__closest_points_labels__"
+    """
+    The labels of the pairs that are not clear.
+    """
+
+
 @dataclass(frozen=True)
 class MarkerTopicConfiguration:
     """

@@ -57,7 +57,7 @@ class TorsoDemo(RobotTaskDemo):
 
     def measure(self, context: TaskContext) -> AcceptanceMetrics:
         joint_state = context.robot.get_torso().get_joint_state_by_type(
-            self.torso_state
+            state_type=self.torso_state
         )
         error = max(
             abs(connection.position - target)

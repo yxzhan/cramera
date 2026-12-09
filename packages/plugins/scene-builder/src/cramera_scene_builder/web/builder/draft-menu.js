@@ -1,10 +1,10 @@
 /**
  * The builder's menus: the header with the draft's name, history and saving, the
  * drafts section to start, open, import and export drafts and to upload a scanned
- * room, and the view's toolbar.
+ * room or a model, and the view's toolbar.
  */
 
-import { DraftSummaryKey, IndexEntryKey, PointCloudFormat, ScanFormat } from '../../../protocol.js';
+import { DraftSummaryKey, IndexEntryKey, ModelFormat, PointCloudFormat, ScanFormat } from '../../../protocol.js';
 import { BuilderAction } from './elements.js';
 import { TransformMode } from './draft-view.js';
 
@@ -47,6 +47,11 @@ const DRAFT_FILES = '.json,application/json';
  */
 export const UPLOAD_FORMATS = Object.freeze([...Object.values(PointCloudFormat), ...Object.values(ScanFormat)]);
 
+/**
+ * The formats a model may be uploaded in, which the server reads with the world's parsers.
+ */
+export const MODEL_FORMATS = Object.freeze(Object.values(ModelFormat));
+
 // %% actions
 
 /**
@@ -56,8 +61,8 @@ export class MenuActions {
   /**
    * @param {Object} callbacks The callbacks, by name: `rename(name)`, `undo()`,
    *   `redo()`, `save(copy)`, `newDraft()`, `openScene(scene)`, `loadDraft(identifier)`,
-   *   `importFile(file)`, `exportDraft()`, `upload(file, metres)`, `setMode(mode)`,
-   *   `frameSelection()` and `frameAll()`.
+   *   `importFile(file)`, `exportDraft()`, `upload(file, metres)`, `uploadModel(file)`,
+   *   `setMode(mode)`, `frameSelection()` and `frameAll()`.
    */
   constructor(callbacks) {
     /**
@@ -110,6 +115,11 @@ export class MenuActions {
      * @type {function(File, number): void}
      */
     this.upload = callbacks.upload;
+    /**
+     * Uploads a URDF or USD model and places it.
+     * @type {function(File): void}
+     */
+    this.uploadModel = callbacks.uploadModel;
     /**
      * Chooses what the handles change.
      * @type {function(string): void}
@@ -255,6 +265,12 @@ export class DraftMenu {
     });
     cloudFile.accept = UPLOAD_FORMATS.map((format) => `.${format}`).join(',');
     cloudFile.hidden = true;
+    const modelFile = elements.input('file', BuilderAction.UPLOAD_MODEL, () => {
+      if (modelFile.files[0]) actions.uploadModel(modelFile.files[0]);
+      modelFile.value = '';
+    });
+    modelFile.accept = MODEL_FORMATS.map((format) => `.${format}`).join(',');
+    modelFile.hidden = true;
     const draftButtons = elements.create('div', 'button-row');
     draftButtons.append(
       elements.button('New scene', BuilderAction.NEW, () => actions.newDraft()),
@@ -272,6 +288,10 @@ export class DraftMenu {
       elements.label('Measured in', units),
       elements.button('Load a point cloud', BuilderAction.UPLOAD, () => cloudFile.click()),
       cloudFile,
+      elements.create('h2', '', 'Model'),
+      elements.create('p', 'muted', 'A URDF or USD file, read with the world\'s parsers and added to the library.'),
+      elements.button('Upload a model', BuilderAction.UPLOAD_MODEL, () => modelFile.click()),
+      modelFile,
     );
   }
 

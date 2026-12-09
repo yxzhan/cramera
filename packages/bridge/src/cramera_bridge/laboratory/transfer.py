@@ -17,26 +17,28 @@ from pathlib import Path
 import numpy as np
 from typing_extensions import Dict, List, Optional
 
-from coraplex.datastructures.dataclasses import Context
-from coraplex.plans.factories import sequential
-from coraplex.plans.plan import Plan
-from coraplex.plans.plan_node import MotionNode
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from coraplex.robot_plans.actions.core.placing import PlaceAction
-from giskardpy.motion_statechart.data_types import LifeCycleValues
+from cramph.composites import Sequence
 from krrood.entity_query_language.factories import an, entity, the, variable
 from semantic_digital_twin.callbacks.callback import StateChangeCallback
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Handle
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
 
 from cramera_bridge.exceptions import TaskFailed
 from cramera_bridge.scenes.presentation import ScenePresentation
 from cramera_bridge.laboratory.grasping import PadContact
-from cramera_bridge.laboratory.handling import VesselTaskDemo
+from cramera_bridge.laboratory.handling import (
+    VesselTaskDemo,
+    smallest_collision_distance,
+)
+from cramera_bridge.performing import TaskContext
 from cramera_protocol.laboratory.runs import TaskRecording
 from cramera_bridge.laboratory.world import LaboratoryEnvironment
 from cramera_protocol.bundle.acceptance import AcceptanceMetrics
@@ -69,11 +71,6 @@ How far an untouched object may have moved, in metres.
 PENETRATION_TOLERANCE = 0.000001
 """
 How far a pad may numerically reach into the glass, in metres.
-"""
-
-SINGLE_ACTION = 1
-"""
-How many nodes of each action the plan holds.
 """
 
 # %% names
@@ -175,7 +172,7 @@ class TransferObservation(StateChangeCallback):
     Measures the vessel and its neighbours after each state update of the run.
     """
 
-    context: Context = field(kw_only=True)
+    context: TaskContext = field(kw_only=True)
     """
     The world and the robot.
     """
@@ -262,16 +259,9 @@ class TransferObservation(StateChangeCallback):
                 else min(self.smallest_pad_clearance, clearance)
             )
         self.others_still = self.others_still and self.untouched()
-        if not hasattr(self.context.world.collision_manager, "collision_matrix"):
-            return
-        contacts = self.context.world.collision_manager.compute_collisions().contacts
-        if contacts:
-            distance = min(float(contact.distance) for contact in contacts)
-            self.smallest_collision_distance = (
-                distance
-                if self.smallest_collision_distance is None
-                else min(self.smallest_collision_distance, distance)
-            )
+        self.smallest_collision_distance = smallest_collision_distance(
+            self.context.world, self.smallest_collision_distance
+        )
 
     def untouched(self) -> bool:
         """
@@ -346,49 +336,50 @@ class VesselTransferDemo(VesselTaskDemo):
         """
         return self.vessel_in(self.source_slot)
 
-    def build_context(self, world: World) -> Context:
+    def build_context(self, world: World) -> TaskContext:
         """
         Find the robot, the handles and the vessel with entity queries, park the arms,
         raise the torso, and keep the gripper and the vessel clear of the laboratory,
         except for the intended contacts of the grasp.
 
-        This arm-only task excludes the drive from the controller, so collision
-        avoidance cannot move the base between approach, closing and attachment.
+        Every step of this arm-only task holds the base, so collision avoidance cannot
+        move it between approach, closing and attachment.
 
         :param world: The world built for the task.
-        :return: The context with tight tolerances at the rack.
+        :return: The context the transfer runs in.
         """
         robot = self.posture(world)
         self.handles = self.the_handles(world)
         self.vessel = self.the_vessel(world)
         self.keep_clear(world, robot, [self.vessel])
-        return self.tight_context(world, robot)
+        return self.task_context(world, robot)
 
-    def build_plan(self, context: Context) -> Plan:
+    def build_plan(self, context: TaskContext) -> Sequence:
         """
         :param context: The world and the robot.
         :return: Pickup from the source slot and placing into the target slot.
         """
         key = self.vessel_key()
-        body = context.world.get_body_by_name(key)
+        body = context.world.get_body_by_name(name=key)
         bench = self.laboratory.bench
         grasp = self.grasp(context, body)
         others = [
-            context.world.get_body_by_name(placement.key)
+            context.world.get_body_by_name(name=placement.key)
             for placement in bench.tubes
             if placement.key != key
         ]
         if bench.stopper is not None:
-            others.append(context.world.get_body_by_name(bench.stopper.key))
-        plan = sequential(
-            [
+            others.append(context.world.get_body_by_name(name=bench.stopper.key))
+        plan = Sequence(
+            nodes=[
                 self.pick_up(context, grasp),
                 self.place(
-                    grasp, self.laboratory.slot_pose(self.target_slot, context.world)
+                    context,
+                    grasp,
+                    self.laboratory.slot_pose(self.target_slot, context.world),
                 ),
-            ],
-            context=context,
-        ).plan
+            ]
+        )
         if self.observation is not None:
             self.observation.stop()
         self.observation = TransferObservation(
@@ -417,7 +408,7 @@ class VesselTransferDemo(VesselTaskDemo):
             if self.observation is not None:
                 self.observation.stop()
 
-    def measure(self, context: Context) -> AcceptanceMetrics:
+    def measure(self, context: TaskContext) -> AcceptanceMetrics:
         """
         :param context: The world and the robot after the run.
         :return: The measurements.
@@ -476,35 +467,23 @@ class VesselTransferDemo(VesselTaskDemo):
             }
         )
 
-    def require_success(self, context: Context) -> None:
+    def require_success(self, context: TaskContext) -> None:
         """
-        Check every motion of both actions.
-
-        Current CRAM does not aggregate parent action status when execution is split at
-        attachment boundaries.
+        Check that the pickup and the placing, and every action they took, succeeded.
 
         :param context: The world and the robot after the run.
-        :raises TaskFailed: When the pickup or the placing did not succeed.
+        :raises TaskFailed: When the pickup or the placing did not succeed, or the plan
+            did not run.
         """
-        plan = self.plan
-        nodes = plan.get_nodes_by_designator_type(
-            PickUpAction
-        ) + plan.get_nodes_by_designator_type(PlaceAction)
-        motions = [
-            [child for child in node.descendants if isinstance(child, MotionNode)]
-            for node in nodes
-        ]
-        statuses = [motion.status for action in motions for motion in action]
+        actions = self.plan.nodes
+        statuses = self.action_statuses()
         if (
-            len(nodes) != 2 * SINGLE_ACTION
-            or any(not action for action in motions)
-            or any(status is not LifeCycleValues.SUCCEEDED for status in statuses)
+            len(actions) != 2
+            or not isinstance(actions[0], PickUpAction)
+            or not isinstance(actions[1], PlaceAction)
+            or not self.all_succeeded(statuses)
         ):
-            raise TaskFailed(
-                TransferFailure.ACTIONS.value.format(
-                    statuses=[status.name for status in statuses]
-                )
-            )
+            raise TaskFailed(TransferFailure.ACTIONS.value.format(statuses=statuses))
 
     @classmethod
     def at_the_bench(cls, directory: Path, **fields) -> VesselTransferDemo:
@@ -519,7 +498,7 @@ class VesselTransferDemo(VesselTaskDemo):
             environment=environment,
             robot=RobotSpecification(
                 semantic_annotation_type=PR2,
-                odom_T_robot_start=HomogeneousTransformationMatrix.from_xyz_rpy(
+                odometry_T_robot_start=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=x, y=y, yaw=heading
                 ),
             ),

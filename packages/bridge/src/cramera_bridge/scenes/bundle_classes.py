@@ -115,7 +115,9 @@ class BundleClasses:
         world = WorldSpecification(
             robots=[RobotSpecification(semantic_annotation_type=robot_class)]
         ).create_world()
-        [robot] = world.get_semantic_annotations_by_type(robot_class)
+        [robot] = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=robot_class
+        )
         return {
             str(part.name): class_path(type(part))
             for part in RobotParts(world, robot).annotations()

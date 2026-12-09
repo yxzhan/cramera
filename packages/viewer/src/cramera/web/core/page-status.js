@@ -1,9 +1,11 @@
 /**
  * How far the page is: written to the root element's data attributes for tools such
- * as the screenshot command, and shown in the status line for people.
+ * as the screenshot command, and shown in the status line for people, with the waiting
+ * sign while the page loads.
  */
 
 import { PageState, PageStateAttribute } from '../protocol.js';
+import { Progress, showBusy } from './busy.js';
 
 // %% status
 
@@ -31,9 +33,22 @@ export class PageStatus {
 
   /**
    * @param {string} text What the page is loading.
+   * @param {import('./busy.js').Progress|null=} progress How much has arrived, where known.
    */
-  loading(text) {
+  loading(text, progress = null) {
     this.#show(PageState.LOADING, text);
+    showBusy(this.#line, true, progress);
+  }
+
+  /**
+   * Say how many of a scene's files have arrived, with the bar once their number is known.
+   * @param {string} name What loads, such as a bundle's name.
+   * @param {number=} done How many of its files arrived.
+   * @param {number=} total How many files it has; 0 while that is not known.
+   */
+  loadingFiles(name, done = 0, total = 0) {
+    const progress = new Progress(done, total);
+    this.loading(progress.known ? `Loading ${name}: ${done} of ${total} files` : `Loading ${name}…`, progress);
   }
 
   /**
@@ -41,6 +56,7 @@ export class PageStatus {
    */
   ready(text) {
     this.#show(PageState.READY, text);
+    showBusy(this.#line, false);
   }
 
   /**
@@ -48,6 +64,7 @@ export class PageStatus {
    */
   failed(text) {
     this.#show(PageState.FAILED, text);
+    showBusy(this.#line, false);
   }
 
   /**

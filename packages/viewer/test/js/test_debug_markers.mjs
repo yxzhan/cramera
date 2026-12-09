@@ -159,6 +159,21 @@ test('a namespace can be hidden, and stays hidden as its markers change', () => 
   assert.deepEqual(markers.namespaces().map(({ namespace, count, shown }) => [namespace, count, shown]), [['cells', 1, false], ['path', 1, true]]);
 });
 
+test('namespaces hidden by default stay hidden in every topic until a person shows them', () => {
+  const markers = new DebugMarkers(fakeView());
+  const lines = (topic) => marker({ [MarkerKey.TOPIC]: topic, [MarkerKey.NAMESPACE]: 'contacts' });
+  markers.show(overlay([lines(TOPIC), marker({ [MarkerKey.IDENTIFIER]: 1 })]));
+  markers.hideByDefault(['contacts']);
+  markers.show(overlay([lines(TOPIC), lines('/other'), marker({ [MarkerKey.IDENTIFIER]: 1 })]));
+  const shown = () => markers.namespaces().map(({ topic, namespace, shown }) => [topic, namespace, shown]);
+  assert.deepEqual(shown(), [['/other', 'contacts', false], [TOPIC, 'cells', true], [TOPIC, 'contacts', false]]);
+  markers.setNamespaceShown(TOPIC, 'contacts', true);
+  markers.hideByDefault(['contacts']);
+  assert.equal(markers.group.getObjectByName(markerKey(lines(TOPIC))).visible, true);
+  markers.hideByDefault([]);
+  assert.equal(markers.group.getObjectByName(markerKey(lines('/other'))).visible, true);
+});
+
 test('the markers can be switched off as a whole', () => {
   const markers = new DebugMarkers(fakeView());
   assert.equal(markers.shown, true);

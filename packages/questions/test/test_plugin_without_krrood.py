@@ -97,7 +97,7 @@ def test_with_cramera_bridge_but_without_krrood_only_krrood_is_missing():
     installation = QueryLanguageInstallation(
         finder=lambda name: (
             None
-            if name == QuestionsDependency.KRROOD
+            if name == QuestionsDependency.KRROOD.module
             else ModuleSpec(name, loader=None, origin=f"{name}.py")
         )
     )

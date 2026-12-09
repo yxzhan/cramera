@@ -5,7 +5,7 @@ import { KeyboardShortcuts, PlaybackActions, ShortcutKey } from '../../src/crame
 import { DetailsPanel } from '../../src/cramera/web/panels/details-panel.js';
 import { LayerObject, LayersPanel, ViewSwitch } from '../../src/cramera/web/panels/layers-panel.js';
 import { SelectionKey, SelectionKind } from '../../src/cramera/web/protocol.js';
-import { selectionOf } from '../../src/cramera/web/scene/scene-picking.js';
+import { ownerNamed, selectionOf } from '../../src/cramera/web/scene/scene-picking.js';
 import { FakeDocument } from './support/fake-document.mjs';
 
 // %% selection
@@ -38,6 +38,20 @@ test('a mesh of a free object selects the object by its key', () => {
 
 test('a mesh outside links and objects selects nothing', () => {
   assert.equal(selectionOf(node({}, node({}))), null);
+});
+
+test('a remembered selection finds its link or object in the content again', () => {
+  const content = new THREE.Group();
+  const robot = Object.assign(new THREE.Group(), { isURDFLink: true, isURDFRobot: true, name: 'pr2', urdfName: 'base_link' });
+  const arm = Object.assign(new THREE.Group(), { isURDFLink: true, urdfName: 'l_upper_arm_link' });
+  const holder = new THREE.Group();
+  holder.userData.objectKey = 'milk.stl';
+  const meshOf = (owner) => owner.add(new THREE.Mesh()).children.at(-1);
+  robot.add(arm);
+  content.add(robot, holder);
+  for (const owner of [robot, arm, holder]) assert.equal(ownerNamed(content, selectionOf(meshOf(owner))), owner);
+  assert.equal(ownerNamed(content, { [SelectionKey.KIND]: SelectionKind.LINK, [SelectionKey.MODEL]: 'pr2', [SelectionKey.NAME]: 'gone' }), null);
+  assert.equal(ownerNamed(content, { [SelectionKey.KIND]: SelectionKind.OBJECT, [SelectionKey.NAME]: 'cup.stl' }), null);
 });
 
 test('details show the selection above the scene facts and clear it again', () => {

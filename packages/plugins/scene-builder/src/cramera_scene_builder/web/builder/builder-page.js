@@ -17,7 +17,7 @@ import {
 } from '../../../protocol.js';
 import { PageStatus } from '../../../core/page-status.js';
 import { DraftCheck } from './draft-check.js';
-import { BuilderHeader, DraftMenu, MenuActions, UPLOAD_FORMATS, ViewToolbar } from './draft-menu.js';
+import { BuilderHeader, DraftMenu, MenuActions, MODEL_FORMATS, UPLOAD_FORMATS, ViewToolbar } from './draft-menu.js';
 import { DraftRecovery } from './draft-recovery.js';
 import { DraftState } from './draft-state.js';
 import { DraftViewListeners, Selection, TransformMode } from './draft-view.js';
@@ -67,6 +67,23 @@ export class UnsupportedPointCloudFile extends Error {
    */
   constructor(name) {
     super(`${name} is no ${UPLOAD_FORMATS.join(', ').toUpperCase()} file.`);
+    /**
+     * The file's name.
+     * @type {string}
+     */
+    this.name = name;
+  }
+}
+
+/**
+ * A file chosen as a model that is no model file the builder reads.
+ */
+export class UnsupportedModelFile extends Error {
+  /**
+   * @param {string} name The file's name.
+   */
+  constructor(name) {
+    super(`${name} is no ${MODEL_FORMATS.join(', ').toUpperCase()} file.`);
     /**
      * The file's name.
      * @type {string}
@@ -285,12 +302,16 @@ export class BuilderPage {
   /**
    * Read the catalog and show the 3D view; a tab returning to the page continues the
    * draft it kept, and a page opened anew starts an empty draft, or a draft from the
-   * scene it names.
-   * @returns {Promise<void>} Resolves once the page is ready.
+   * scene it names; a catalog that cannot be read is said in the status line.
+   * @returns {Promise<void>} Resolves once the page is ready or has said why it is not.
    */
   async start() {
     this.#pageStatus.loading('Reading the catalog…');
-    const catalog = await this.#environment.api.catalog();
+    const catalog = await this.#environment.api.catalog().catch((error) => {
+      this.#status(`Could not read the catalog: ${error.message}`, true);
+      return null;
+    });
+    if (!catalog) return;
     const check = new DraftCheck(catalog[CatalogKey.LIMITS], catalog[CatalogKey.DEFAULT_APPEARANCE]);
     this.#state = new DraftState(check);
     this.#state.setResources(catalog[CatalogKey.RESOURCES]);
@@ -307,6 +328,14 @@ export class BuilderPage {
     this.#render(this.#state.draft);
     const scene = this.#environment.query.get(BuilderPageParameter.SCENE);
     if (scene && !restored) await this.#attempt(() => this.#openScene(scene));
+  }
+
+  /**
+   * Say in the status line that the page could not start, ending the waiting sign.
+   * @param {string} message Why.
+   */
+  fail(message) {
+    this.#status(`The scene builder could not start: ${message}`, true);
   }
 
   /**
@@ -401,7 +430,7 @@ export class BuilderPage {
   async #upload(file, metres) {
     const format = file.name.split(SUFFIX_SEPARATOR).pop().toLowerCase();
     if (!UPLOAD_FORMATS.includes(format)) throw new UnsupportedPointCloudFile(file.name);
-    this.#status(
+    this.#waiting(
       Object.values(ScanFormat).includes(format)
         ? `Uploading ${file.name} and turning it into a point cloud; a large scan takes a few minutes…`
         : `Checking and storing ${file.name}…`,
@@ -416,6 +445,26 @@ export class BuilderPage {
     const instance = this.#state.add(resource[ResourceKey.IDENTIFIER], { name, scale: [metres, metres, metres] });
     this.#select(new Selection(instance[InstanceKey.IDENTIFIER]));
     this.#status(`Placed ${name} as a locked reference. Unlock it in the inspector to align it.`);
+  }
+
+  /**
+   * Upload a model, which the server keeps as a URDF, and place it.
+   * @param {File} file A URDF or USD file.
+   */
+  async #uploadModel(file) {
+    const format = file.name.split(SUFFIX_SEPARATOR).pop().toLowerCase();
+    if (!MODEL_FORMATS.includes(format)) throw new UnsupportedModelFile(file.name);
+    const name = file.name.slice(0, -(format.length + SUFFIX_SEPARATOR.length));
+    this.#waiting(`Reading ${file.name} with the world's parsers…`);
+    const revision = this.#revision;
+    const resource = await this.#environment.api.uploadModel(file, format, name);
+    const catalog = await this.#environment.api.catalog();
+    this.#state.setResources(catalog[CatalogKey.RESOURCES]);
+    this.#parts.library.show(catalog[CatalogKey.RESOURCES]);
+    if (revision !== this.#revision) return;
+    const instance = this.#state.add(resource[ResourceKey.IDENTIFIER]);
+    this.#select(new Selection(instance[InstanceKey.IDENTIFIER]));
+    this.#status(`Placed ${resource[ResourceKey.NAME]}; the library keeps it for later drafts.`);
   }
 
   /**
@@ -551,6 +600,15 @@ export class BuilderPage {
   }
 
   /**
+   * @param {string} message What the page waits for, shown with the waiting sign until
+   *   the next message.
+   */
+  #waiting(message) {
+    this.#readyMessage = null;
+    this.#pageStatus.loading(message);
+  }
+
+  /**
    * Run an action of the person, reporting a refusal or failure in the status line;
    * this is the page's one boundary where errors become messages.
    * @param {function(): (void|Promise<void>)} action The action.
@@ -591,6 +649,7 @@ export class BuilderPage {
       importFile: (file) => this.#attempt(() => this.#importFile(file)),
       exportDraft: () => this.#attempt(() => this.#exportDraft()),
       upload: (file, metres) => this.#attempt(() => this.#upload(file, metres)),
+      uploadModel: (file) => this.#attempt(() => this.#uploadModel(file)),
       setMode: (mode) => this.#setMode(mode),
       frameSelection: () => this.#view?.frameSelection(),
       frameAll: () => this.#view?.frameAll(),

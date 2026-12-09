@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import pytest
 
+from cramera_protocol.bundle.collision_checks import CollisionProximity
 from cramera_protocol.bundle.statecharts import ChartEdge
 from cramera_protocol.exceptions import InvalidDocumentValue, MissingDocumentField
 from cramera_protocol.geometry import Pose, Vector3
 from cramera_protocol.live import LiveInfo, LiveInfoKey
 from cramera_protocol.live_messages import (
+    CollisionChecks,
     ConnectionKind,
     ConstraintActivation,
     ConstraintMonitorType,
@@ -63,6 +65,7 @@ from cramera_protocol.live_messages import (
         (ConstraintRequest, "live/constraint_request.json"),
         (LiveInfo, "live/info.json"),
         (DetectedEvents, "live/detected_events.json"),
+        (CollisionChecks, "live/collision_checks.json"),
     ],
 )
 def test_live_documents_round_trip(read_json, document_class, relative_path):
@@ -76,6 +79,21 @@ def test_the_state_reads_poses_by_their_keys(read_json):
     assert state.base == Pose.from_json(data[LiveStateKey.BASE])
     assert state.model_bases.keys() == data[LiveStateKey.MODEL_BASES].keys()
     assert state.sequence_number == data[LiveStateKey.SEQUENCE_NUMBER]
+    assert state.collision_checks_version == data[LiveStateKey.COLLISION_CHECKS_VERSION]
+
+
+def test_a_state_without_collision_checks_names_version_zero():
+    assert LiveState.from_json({}).collision_checks_version == 0
+
+
+def test_each_collision_check_names_its_pair_points_and_proximity(read_json):
+    checks = CollisionChecks.from_json(read_json("live/collision_checks.json"))
+    violated = checks.checks[1]
+    pair = checks.pairs[violated.pair]
+    assert violated.proximity is CollisionProximity.VIOLATED
+    assert violated.distance < pair.violated_distance
+    assert pair.names[1] == "milk"
+    assert [point.x for point in violated.points] == [1.402, 1.4]
 
 
 def test_plan_nodes_keep_the_native_status_names(read_json):

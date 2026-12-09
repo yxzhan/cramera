@@ -14,7 +14,7 @@
         {"id": "step_2", "action": "move_torso", "values": {"torso_state": "high"}},
         {"id": "step_3", "action": "pick_up", "values": {"grasp": "milk", "arm": "left"}},
         {"id": "step_4", "action": "place",
-         "values": {"object_designator": "milk", "target_location": {"placement": "pose", "pose": [0.7, 0.3, 0.85, 0.0, 0.0, 0.0, 1.0]}}},
+         "values": {"object_designator": "milk", "arm": "left", "target_location": {"placement": "pose", "pose": [0.7, 0.3, 0.85, 0.0, 0.0, 0.0, 1.0]}}},
         {"id": "step_5", "action": "set_gripper", "values": {"gripper": "left", "motion": "close"}},
         {"id": "step_6", "action": "set_gripper", "values": {"gripper": "left", "motion": "open"}}
       ]

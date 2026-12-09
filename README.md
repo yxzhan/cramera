@@ -37,6 +37,8 @@ the branch [`archive/pre-v1`](https://github.com/AICOR-Solutions/cramera/tree/ar
 | [`cramera-offline`](packages/plugins/offline) | Guided presentations without a robot or network, and `cramera-check-bundle`. | done |
 | [`cramera-laboratory`](packages/plugins/laboratory) | A dedicated Physical lab page with the small workbench, real PR2 preview, local robot demo and replay, plus manual MuJoCo controls and setup help. | done |
 | [`cramera-scene-runs`](packages/plugins/scene-runs) | A Runs tab that starts the robot runs a server offers, one at a time, follows each live and replays its recording; for a viewer behind a password-checking proxy. | done |
+| [`cramera-shared-sim`](packages/plugins/shared-sim) | A Shared Sim tab showing a MuJoCo world in the browser shared by everyone connected, published on its own and embedded in a frame. | done |
+| [`cramera-stored-runs`](packages/plugins/stored-runs) | The runs a project stored in a database, offered in the scene picker and replayed into a bundle when first opened. | done |
 | [`cramera-plan-builder`](packages/plugins/plan-builder) | Compose a plan from the CRAM actions it discovers, objects and plain-language constraints, write it as a CRAM demo, and run it live from the page. | done |
 
 Recordings made with earlier versions open unchanged: a document without a
@@ -171,7 +173,15 @@ overlay and the playback controls on the left, questions and graphs on the right
 alone in a window of its own.
 
 The page address names the shown bundle, `?scene=<name>`, so a view can be shared;
-`?panel=<name>` opens a panel first.
+`?panel=<name>` opens a panel first. `?robot=<robot>&task=<task>` names a robot task
+instead, by the parts a robot task demo names its recording with,
+`<environment>_<robot>_<task>`: the page opens the newest bundle of it, `&environment=`
+narrows it to one environment, and when several bundles match, the scene picker offers
+only them until **All scenes** is pressed. Such an address names no `scene`, so it keeps
+opening the newest; choosing another bundle in the picker writes its `scene` with its
+robot and task into the address. Together with `?live=`, as in
+`?robot=panda_omron&task=TurnOnSinkFaucet&live=http://127.0.0.1:8765`, the page waits
+for a run of that robot task instead of showing whatever runs.
 The server listens on `127.0.0.1` and answers only pages served from the same
 machine, unless `--lan` lets a phone watch.
 
@@ -277,7 +287,7 @@ each referring to the links and objects it gives a meaning to. Choosing a node m
 what it stands for glow in the 3D view, a model all its links, an annotation all its
 bodies and a group all its members, and **Focus** moves the camera onto it. Where the
 scene names the classes of its entities, a node links each class, such as
-`PR2LeftArm`, `Drawer`, `Body` or the joint's `RevoluteConnection`, to the
+`PR2LeftArm`, `Drawer`, `Body` or the joint's `ScrewAxisConnection`, to the
 **Ontology** page, which opens cram_owlviz at that class in a tab of its own; every
 further class link shows its class in the same tab.
 
@@ -296,7 +306,7 @@ cramera-record-classes ~/.cramera/scenes --scene my_recording
 | --- | --- |
 | `cramera` | Serve the viewer. `--lan` serves the network too (see [Watch from a phone](#watch-from-a-phone)), `--public-origin ORIGIN` a password-checking proxy (see [Serve behind a proxy](#serve-behind-a-proxy)). `--logo FILE` (or `CRAMERA_LOGO`) shows another `.png`, `.svg` or `.jpg` instead of the AICOR logo in every page's top bar, `--logo-text TEXT` says what it shows. |
 | `cramera connect USER@SERVER` | Open a viewer that runs on another machine, or with `--container NAME` in a container there, in this machine's browser through `ssh` (see [Watch a remote server or container](#watch-a-remote-server-or-container)). |
-| `cramera-shot URL OUT.png` | Take a screenshot in headless Chrome (`--browser chrome`, needs `chromedriver`) or Firefox (`--browser firefox`, needs `geckodriver`) once the page reports its scene as shown; exits 1 when it fails. |
+| `cramera-shot URL OUT.png` | Take a screenshot in headless Chrome (`--browser chrome`, needs `chromedriver`) or Firefox (`--browser firefox`, needs `geckodriver`) once the page reports its scene as shown; exits 1 when it fails. A snap `geckodriver` that a run cannot stop, because the snap's AppArmor profile refuses its signals, is left running and remembered in `~/.cache/cramera/`, and later runs use it instead of starting another; `--driver-port PORT` uses the driver listening on that port and leaves it running. |
 | `cramera-export-site OUT --scenes DIR [--plugin NAME] [--logo FILE]` | Write the viewer and the bundles of a directory as a static site, for any web server, with the browser files of the named installed plugins and the given logo. |
 | `cramera-upgrade-bundle SRC DST` | Copy a bundle and rewrite its documents in the current format, optionally with new labels for the scene picker. |
 
@@ -340,6 +350,43 @@ replay: choosing one lights its objects up and jumps to its moment, the event th
 playback passed last is marked (**Light up events during playback** lights up its
 objects as well), the sorts of event can be switched on and off, and the timeline ticks
 each event shown under the slider.
+
+### Replay a run stored in a database
+
+A project that stores the runs it simulated, such as the successful runs of CRAM's
+RoboCasa experiments, can have cramera replay one without a script of its own. The
+project registers a source of its runs (see `packages/bridge/README.md`): the source
+lists the runs a database holds, builds the world one ran in with the project's own
+code, and hands over the positions of the world's degrees of freedom over time.
+
+```bash
+cramera-replay-run sqlite:////work/task_runs.sqlite                 # list the runs
+cramera-replay-run sqlite:////work/task_runs.sqlite 12               # replay run 12
+cramera-replay-run sqlite:////work/task_runs.sqlite 12 --name open_oven --from 41.5 --to 75
+```
+
+The run is saved as a bundle (by default named after its task and identifier) that the
+scene picker shows like any saved recording, and is kept in the bundle's plan database.
+Each frame is stamped with the simulated time that passed, at an even 30 frames per
+second (`--frames-per-second`), so the bundle plays at the pace of the simulation and is
+written in seconds, without waiting. `--from` and `--to` cut the run to a stretch of its
+simulated time, such as the attempt that succeeded; between two moments the world is in
+the state of the earlier one, so a stretch starting between them starts with it. `--shared`, `--task` and
+`--add-run` work as for `cramera-onboard`, and `--source NAME` picks the source where
+several are installed. The plans performed in the run are not replayed yet.
+
+With [`cramera-stored-runs`](packages/plugins/stored-runs) installed, the scene picker
+offers the runs of the databases `CRAMERA_STORED_RUNS` names, separated by whitespace,
+beside the saved bundles:
+
+```bash
+CRAMERA_STORED_RUNS=sqlite:////work/task_runs.sqlite cramera
+```
+
+A run is offered under its task and identifier, marked `(stored run)`. Choosing it
+replays the whole run into the local scenes directory under the name
+`cramera-replay-run` gives it by default, while the status line says how far the replay
+is, and then opens the bundle; from then on the picker offers it as saved.
 
 ## Ask the scene
 

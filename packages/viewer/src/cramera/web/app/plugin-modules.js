@@ -3,13 +3,15 @@
  * information lists, each given the same context the built-in parts use.
  */
 
+import { SceneOffers } from '../core/scene-offers.js';
 import { PluginKey, ViewerInfoKey } from '../protocol.js';
 
 // %% context
 
 /**
  * What a plugin module receives: the event bus, the side panels, the viewer's routes,
- * the 3D view, the query slot and the viewer's information.
+ * the 3D view, the query slot, the viewer's information and the scenes the scene picker
+ * offers to make.
  */
 export class PluginContext {
   /**
@@ -20,8 +22,10 @@ export class PluginContext {
    * @param {import('../panels/query-slot.js').QuerySlot} query The slot above the side
    *   panels one plugin may fill with its question panel.
    * @param {Object} info The viewer's information, which says how it is served.
+   * @param {SceneOffers=} scenes The scenes plugins offer to make when first opened,
+   *   which the scene picker offers beside the saved bundles.
    */
-  constructor(bus, panels, api, view, query, info) {
+  constructor(bus, panels, api, view, query, info, scenes = new SceneOffers()) {
     /**
      * The application's event bus.
      * @type {import('../core/event-bus.js').EventBus}
@@ -52,6 +56,11 @@ export class PluginContext {
      * @type {Object}
      */
     this.info = info;
+    /**
+     * The scenes plugins offer to make when first opened.
+     * @type {SceneOffers}
+     */
+    this.scenes = scenes;
   }
 
   /**
@@ -59,7 +68,7 @@ export class PluginContext {
    *   have no tab, as the top bar shows them.
    */
   withoutTabs() {
-    return new PluginContext(this.bus, this.panels.withoutTabs(), this.api, this.view, this.query, this.info);
+    return new PluginContext(this.bus, this.panels.withoutTabs(), this.api, this.view, this.query, this.info, this.scenes);
   }
 }
 

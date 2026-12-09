@@ -14,6 +14,7 @@ from pathlib import Path
 from typing_extensions import List, Optional
 
 from cramera.exceptions import ViewerError
+from cramera_bridge.stored_runs.database_uri import DatabaseUri
 
 # %% base
 
@@ -538,6 +539,47 @@ class UrdfSourceNotFound(ExportError):
         return f"The URDF source {self.source!r} does not exist."
 
 
+@dataclass
+class UnreadableModelFile(ExportError):
+    """
+    An uploaded model file the world's parser for its format cannot read.
+    """
+
+    name: str
+    """
+    The model's name.
+    """
+
+    reason: str
+    """
+    What the parser reported.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        return f"The model {self.name!r} cannot be read: {self.reason}"
+
+
+@dataclass
+class ModelWithoutShapes(ExportError):
+    """
+    An uploaded model file whose world has no shape to show.
+    """
+
+    name: str
+    """
+    The model's name.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        return f"The model {self.name!r} has no visual or collision shape to place."
+
+
 # %% scenes
 
 
@@ -873,6 +915,28 @@ class ObjectNotGraspable(PlanError):
 
 
 @dataclass
+class ObjectMeshesNotInstalled(PlanError):
+    """
+    An object mesh asked for where the ROS package holding the object meshes is not
+    installed.
+    """
+
+    package_uri: str
+    """
+    Where the object meshes are looked for.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return (
+            f"The object meshes are not installed: {self.package_uri} names no ROS "
+            f"package of the sourced workspaces."
+        )
+
+
+@dataclass
 class UnknownWorkspaceClass(PlanError):
     """
     A robot or surface annotation class the CRAM workspace does not define.
@@ -942,3 +1006,319 @@ class UnknownAction(PlanError):
 
     def message(self) -> str:
         return f"The CRAM workspace defines no action {self.name!r}."
+
+
+# %% stored runs
+
+
+@dataclass
+class StoredRunError(ViewerError):
+    """
+    A run stored in a project's database that cannot be listed or replayed.
+    """
+
+
+@dataclass
+class NoStoredRunSource(StoredRunError):
+    """
+    A database of stored runs to be read while no project registers a source of them.
+    """
+
+    group: str
+    """
+    The entry-point group a source is registered under.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return (
+            f"No installed package registers a source of stored runs under the entry "
+            f"point group {self.group!r}."
+        )
+
+
+@dataclass
+class StoredRunSourceNotChosen(StoredRunError):
+    """
+    A database of stored runs to be read without naming the source while several are
+    registered.
+    """
+
+    offered: List[str]
+    """
+    The names of the sources registered.
+    """
+
+    def message(self) -> str:
+        return (
+            f"Several sources of stored runs are registered; name one of "
+            f"{', '.join(self.offered)}."
+        )
+
+
+@dataclass
+class UnknownStoredRunSource(StoredRunError):
+    """
+    A source of stored runs no installed package registers.
+    """
+
+    name: str
+    """
+    The name asked for.
+    """
+
+    offered: List[str]
+    """
+    The names of the sources registered.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return (
+            f"No source of stored runs is named {self.name!r}; the sources are "
+            f"{', '.join(self.offered)}."
+        )
+
+
+@dataclass
+class UnknownStoredRun(StoredRunError):
+    """
+    A run a database of stored runs does not hold.
+    """
+
+    identifier: str
+    """
+    The identifier asked for.
+    """
+
+    offered: List[str]
+    """
+    The identifiers of the runs the database holds.
+    """
+
+    uri: str
+    """
+    The database's URI, which the message shows without its password.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return (
+            f"{DatabaseUri(self.uri).shown()} holds no run {self.identifier!r}; it "
+            f"holds {len(self.offered)} runs."
+        )
+
+
+@dataclass
+class NoStoredRunNamed(StoredRunError):
+    """
+    A replay asked of a command that names no run, which lists the runs instead.
+    """
+
+    def message(self) -> str:
+        return "No run is named to replay; without one, the runs are listed."
+
+
+@dataclass
+class DegreesOfFreedomNotInTheWorld(StoredRunError):
+    """
+    A stored run naming degrees of freedom the world it is replayed in does not hold.
+    """
+
+    names: List[str]
+    """
+    The names of the degrees of freedom missing.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        return (
+            f"The world the run is replayed in has no degrees of freedom named "
+            f"{', '.join(self.names)}."
+        )
+
+
+@dataclass
+class AmbiguousDegreesOfFreedom(StoredRunError):
+    """
+    A stored run naming degrees of freedom of which the world it is replayed in holds
+    several under the same name, so the run does not say which of them it moved.
+    """
+
+    names: List[str]
+    """
+    The names the world holds several degrees of freedom under.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        return (
+            f"The world the run is replayed in holds several degrees of freedom named "
+            f"{', '.join(self.names)}."
+        )
+
+
+@dataclass
+class MomentDoesNotMatchTheNames(StoredRunError):
+    """
+    A moment of a stored run that lists more or fewer positions than the run names
+    degrees of freedom.
+    """
+
+    simulation_time: float
+    """
+    The simulated time of the moment, in seconds.
+    """
+
+    position_count: int
+    """
+    How many positions the moment lists.
+    """
+
+    name_count: int
+    """
+    How many degrees of freedom the run names.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        return (
+            f"The moment at {self.simulation_time} s lists {self.position_count} "
+            f"positions for {self.name_count} degrees of freedom."
+        )
+
+
+@dataclass
+class InvalidTimeSpan(StoredRunError):
+    """
+    A time span that ends before it starts.
+    """
+
+    start: float
+    """
+    The simulated time it starts at, in seconds.
+    """
+
+    end: float
+    """
+    The simulated time it ends at, in seconds.
+    """
+
+    def message(self) -> str:
+        return (
+            f"The time span from {self.start} s to {self.end} s ends before it starts."
+        )
+
+
+@dataclass
+class NoMomentsToReplay(StoredRunError):
+    """
+    A stored run whose moments say nothing of the world's state within the time span it
+    is to be replayed in: it holds none, or the span ends before its first moment or
+    starts after its last.
+    """
+
+    start: Optional[float]
+    """
+    The simulated time the span starts at, in seconds, or None from the run's beginning.
+    """
+
+    end: Optional[float]
+    """
+    The simulated time the span ends at, in seconds, or None to the run's end.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def message(self) -> str:
+        if self.start is None and self.end is None:
+            return "The run holds no moments."
+        start = "its beginning" if self.start is None else f"{self.start} s"
+        end = "its end" if self.end is None else f"{self.end} s"
+        return f"The run holds no state from {start} to {end}."
+
+
+@dataclass
+class InvalidFramesPerSecond(StoredRunError):
+    """
+    A frame rate that is not a positive finite number.
+    """
+
+    frames_per_second: float
+    """
+    The frame rate asked for.
+    """
+
+    def message(self) -> str:
+        return (
+            f"A frame rate must be a positive finite number, not "
+            f"{self.frames_per_second}."
+        )
+
+
+@dataclass
+class UnknownStoredRunDatabase(StoredRunError):
+    """
+    A database of stored runs the viewer is not configured to offer.
+    """
+
+    database: str
+    """
+    The database asked for, which the message shows without a password.
+    """
+
+    offered: List[str]
+    """
+    The configured databases, as a listing shows their URIs.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return (
+            f"No configured database of stored runs is "
+            f"{DatabaseUri(self.database).shown()!r}; the configured ones are "
+            f"{', '.join(self.offered) or 'none'}."
+        )
+
+
+@dataclass
+class StoredRunDatabaseNameShared(StoredRunError):
+    """
+    Several configured databases of stored runs of one name, whose runs' bundles would
+    share names, since a bundle is named after its database.
+    """
+
+    name: str
+    """
+    The name the databases share.
+    """
+
+    databases: List[str]
+    """
+    The databases of that name, as a listing shows their URIs.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.CONFLICT
+
+    def message(self) -> str:
+        return (
+            f"The databases {', '.join(self.databases)} are all named "
+            f"{self.name!r}, so the bundles of their runs would share names; offer "
+            f"only one of them."
+        )

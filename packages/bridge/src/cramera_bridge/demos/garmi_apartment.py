@@ -1,7 +1,7 @@
 """
 GARMI carries a bowl off the kitchen counter and a spoon out of a drawer to the table of
-the apartment, as CRAM's GARMI demonstration (``coraplex/demos/coraplex_garmi_demo``)
-does, recorded for the viewer.
+the apartment, as CRAM's GARMI demonstration (``coraplex/demos/coraplex_garmi_demo``,
+since replaced by ``coraplex_garmi_clean_up_demo``) did, recorded for the viewer.
 
 The world is the apartment's MuJoCo scene with its furniture annotated by the world
 reasoner, the bowl and the spoon from coraplex's object meshes, and CRAM's GARMI. The
@@ -10,7 +10,9 @@ where GARMI stands and how it grasps open, and the plan grounds them by a query 
 reaches them. With ``--step-queries`` each of these queries is a query step.
 
 Needs ROS 2 with the ``iai_garmi_apartment`` and ``garmi_description`` packages built,
-since the scene and the robot are read from their share directories.
+since the scene and the robot are read from their share directories. The apartment is
+the one iai_maps poses in the occupancy map frame (``ros-jazzy`` from c56afb3): the
+bowl's start is relative to its ``apartment`` body, the objects' targets to its table.
 
 ``python -m cramera_bridge.demos.garmi_apartment [--step-queries] [--port N] [--name
 NAME] [--publish DIR]``
@@ -33,7 +35,10 @@ from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from coraplex.robot_plans.plan_transformations import OpenDrawerBeforeMoveAndPickUp
 from cramera_bridge.exceptions import TaskFailed
 from cramera_bridge.performing import TaskContext
-from cramera_bridge.plans.workspace import OBJECT_DIRECTORY
+from cramera_bridge.plans.workspace import (
+    OBJECT_DIRECTORY,
+    installed_object_directory,
+)
 from cramera_bridge.robot_task import RobotTaskDemo, TaskCommand
 from cramera_bridge.scenes.environment import SceneEnvironment
 from cramera_protocol.bundle.acceptance import AcceptanceMetrics
@@ -44,7 +49,7 @@ from cramph.node import StatechartNode
 from krrood.entity_query_language.factories import entity, the, variable
 from semantic_digital_twin.reasoning.world_reasoner import WorldReasoner
 from semantic_digital_twin.robots.garmi import Garmi
-from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
+from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Bowl, Spoon
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
@@ -54,10 +59,13 @@ from semantic_digital_twin.specifications.kinematic_structure_entities import (
 )
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Point3, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
+from semantic_digital_twin.world_description.world_entity import Body
 
 APARTMENT_PACKAGE = "iai_garmi_apartment"
 """
@@ -79,10 +87,15 @@ ENVIRONMENT_NAME = "Apartment"
 The environment's display name, as the recorded GARMI scenes name it.
 """
 
-CAMERA = Camera(position=Vector3(-1.6, 3.4, 3.2), target=Vector3(0.6, 6.4, 0.8))
+CAMERA = Camera(position=Vector3(-2.24, -0.1, 3.2), target=Vector3(-5.24, 2.1, 0.8))
 """
 The recording's first view: the kitchen counter, the drawer and the table from the
 living room.
+
+In the occupancy map frame: the view from (-1.6, 3.4, 3.2) towards (0.6, 6.4, 0.8) in
+the apartment's own frame, which the demo had before iai_maps posed the apartment in the
+map, carried through map_T_apartment ((1.156214, 1.5, 0.006169), yaw pi / 2) and rounded
+to the centimetre.
 """
 
 PLACE_TOLERANCE = 0.05
@@ -117,6 +130,8 @@ class SceneFile(StrEnum):
     def path(self) -> str:
         """
         :return: Where the file is read from.
+        :raises ObjectMeshesNotInstalled: For a mesh where coraplex's object meshes are
+            not installed.
         """
         if self is SceneFile.APARTMENT:
             # ROS is only needed for this demo, so it is imported here.
@@ -125,7 +140,7 @@ class SceneFile(StrEnum):
             return os.path.join(
                 get_package_share_directory(APARTMENT_PACKAGE), self.value
             )
-        return str(OBJECT_DIRECTORY / self.value)
+        return str(installed_object_directory(OBJECT_DIRECTORY) / self.value)
 
 
 class SceneBody(StrEnum):
@@ -146,6 +161,22 @@ class SceneBody(StrEnum):
     SPOON_DRAWER = "drawer_1"
     """
     The drawer the spoon starts in.
+    """
+
+    COUNTER = "counter_top"
+    """
+    The kitchen counter's top, which the bowl starts on.
+    """
+
+    TABLE = "dining_table_0"
+    """
+    The table both objects are carried to, which their targets are relative to.
+    """
+
+    APARTMENT = "apartment"
+    """
+    The apartment's origin, posed in the occupancy map frame GARMI localizes in, which
+    the bowl's start is relative to.
     """
 
 
@@ -179,20 +210,22 @@ class ScenePlacement:
     """
 
     @property
-    def transform(self) -> HomogeneousTransformationMatrix:
+    def transform(self) -> HomogeneousTransformationMatrix3Dimensional:
         """
         :return: The placement as a transform.
         """
-        return HomogeneousTransformationMatrix.from_xyz_rpy(
-            self.x, self.y, self.z, yaw=self.yaw
+        return HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=self.x, y=self.y, z=self.z, yaw=self.yaw
         )
 
-    @property
-    def position(self) -> Point3:
+    def pose(self, reference_frame: Body) -> Pose3Dimensional:
         """
-        :return: Where the placement is, without its heading.
+        :param reference_frame: The body the placement is relative to.
+        :return: The placement as a pose relative to that body.
         """
-        return Point3.from_iterable([self.x, self.y, self.z])
+        return Pose3Dimensional.from_xyz_rpy(
+            x=self.x, y=self.y, z=self.z, yaw=self.yaw, reference_frame=reference_frame
+        )
 
 
 class ScenePose(Enum):
@@ -201,46 +234,49 @@ class ScenePose(Enum):
     CRAM's demonstration.
     """
 
-    GARMI_START = ScenePlacement(0.0, 6.0, 0.0, yaw=math.pi / 2)
+    GARMI_START = ScenePlacement(-4.8, 1.5, 0.0, yaw=math.pi)
     """
-    Where GARMI starts, in its ``odom`` frame, facing the kitchen.
+    Where GARMI starts, in its ``odom`` frame, facing the kitchen from the room.
+
+    The simulated world's ``odom`` frame is the occupancy map frame the apartment is
+    posed in, not the apartment's own frame the bowl's start is relative to.
     """
 
-    BOWL_START = ScenePlacement(0.0, 7.2, 1.0)
+    BOWL_START = ScenePlacement(0.0, 7.2, 0.951)
     """
-    Where the bowl starts, on the kitchen counter.
-    """
-
-    BOWL_TARGET = ScenePlacement(1.6, 5.2, 0.8)
-    """
-    Where the bowl is carried to, on the table.
+    Where the bowl starts, relative to the apartment: resting on the kitchen counter.
     """
 
-    SPOON_START = ScenePlacement(-0.09, 0.0, -0.069)
+    BOWL_TARGET = ScenePlacement(0.424, 0.258, 0.413, yaw=-math.pi / 2)
     """
-    Where the spoon starts, relative to its drawer: on the drawer's bottom plate, clear
-    of its walls.
+    Where the bowl is carried to, relative to the table: resting on its top where CRAM's
+    demonstration put it, at (1.6, 5.2) relative to the apartment and with the
+    apartment's heading.
+
+    The targets are relative to the table as the world poses it, not to the apartment as
+    CRAM's demonstration had them, because the table does not stand where the apartment
+    places it. MuJoCo allows free bodies such as the table only at the top level, so the
+    apartment's MJCF places them through a ``frame`` it says to keep at the
+    ``apartment`` body's pose. iai_maps' 7236dd8 ("Calibartet garmi apartment for left
+    arm") moved that body to (1.156214, 1.5, 0.006169) and left the frame at (1.2, 1.5,
+    0), so the table, the chairs and the books stand 4.4 cm short along the apartment's
+    y-axis and 6 mm low. The targets move with the table, and need no change once
+    iai_maps poses both alike again.
     """
 
-    SPOON_TARGET = ScenePlacement(1.6, 5.4, 0.8)
+    SPOON_START = ScenePlacement(-0.265, 0.0, -0.0325)
     """
-    Where the spoon is carried to, on the table.
+    Where the spoon starts, relative to its drawer: lying on the drawer's bottom plate,
+    clear of its walls.
+
+    The drawer's origin is on its front panel.
     """
 
-
-class GarmiDrive(Enum):
+    SPOON_TARGET = ScenePlacement(0.624, 0.258, 0.387, yaw=-math.pi / 2)
     """
-    How fast GARMI's base moves, in metres and radians per second.
-    """
-
-    TRANSLATION = 0.1
-    """
-    Along the floor.
-    """
-
-    ROTATION = 0.1
-    """
-    About the vertical.
+    Where the spoon is carried to, relative to the table: lying on its top beside the
+    bowl where CRAM's demonstration put it, at (1.6, 5.4) relative to the apartment and
+    with the apartment's heading.
     """
 
 
@@ -274,33 +310,33 @@ class GarmiApartmentEnvironment(SceneEnvironment):
         :return: A new world holding the apartment and the objects, and no robot.
         """
         world = WorldSpecification.from_mjcf(
-            SceneFile.APARTMENT.path, use_visual_as_collision_backup=True
+            file_path=SceneFile.APARTMENT.path, use_visual_as_collision_backup=True
         ).create_world()
-        inferred = WorldReasoner(world).infer_semantic_annotations()
+        inferred = WorldReasoner(world=world).infer_semantic_annotations()
         with world.modify_world():
-            world.add_semantic_annotations(inferred)
+            world.add_semantic_annotations(semantic_annotations=inferred)
         # Both objects are carried, and a pose can only be written to a connection
         # with the degrees of freedom to take it, so they hang off 6DoF connections.
         Bowl.get_annotation_specification(
-            SceneBody.BOWL,
-            BodySpecification.mesh(
-                SceneBody.BOWL,
-                SceneFile.BOWL.path,
+            name=SceneBody.BOWL,
+            root_specification=BodySpecification.mesh(
+                name=SceneBody.BOWL,
+                filename=SceneFile.BOWL.path,
                 parent_T_self=ScenePose.BOWL_START.value.transform,
             ),
             parent_connection_specification=Connection6DoFSpecification(),
-        ).spawn(world)
+        ).spawn(world=world, parent=world.get_body_by_name(name=SceneBody.APARTMENT))
         # The spoon hangs off its drawer, so it moves with the drawer when the plan
         # opens it.
         Spoon.get_annotation_specification(
-            SceneBody.SPOON,
-            BodySpecification.mesh(
-                SceneBody.SPOON,
-                SceneFile.SPOON.path,
+            name=SceneBody.SPOON,
+            root_specification=BodySpecification.mesh(
+                name=SceneBody.SPOON,
+                filename=SceneFile.SPOON.path,
                 parent_T_self=ScenePose.SPOON_START.value.transform,
             ),
             parent_connection_specification=Connection6DoFSpecification(),
-        ).spawn(world, parent=world.get_body_by_name(SceneBody.SPOON_DRAWER))
+        ).spawn(world=world, parent=world.get_body_by_name(name=SceneBody.SPOON_DRAWER))
         return world
 
     def create_world(self, robots: Sequence[RobotSpecification] = ()) -> World:
@@ -310,7 +346,7 @@ class GarmiApartmentEnvironment(SceneEnvironment):
         """
         world = self.apartment()
         for robot in robots:
-            robot.spawn(world)
+            robot.spawn(world=world)
         return world
 
     def populate(self, world: World) -> None:
@@ -320,9 +356,9 @@ class GarmiApartmentEnvironment(SceneEnvironment):
                 world=world,
                 parent=world.root,
                 child=apartment.root,
-                parent_T_connection_expression=HomogeneousTransformationMatrix(),
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional(),
             )
-            world.merge_world(apartment, root_connection=connection)
+            world.merge_world(other=apartment, root_connection=connection)
 
 
 # %% the demo
@@ -385,7 +421,7 @@ class GarmiApartmentDemo(RobotTaskDemo):
         )
 
     def transport(
-        self, graspable: HasGraspCandidates, context: TaskContext
+        self, graspable: IsGraspable, context: TaskContext
     ) -> TransportAction:
         """
         :param graspable: The object to carry.
@@ -394,11 +430,12 @@ class GarmiApartmentDemo(RobotTaskDemo):
             how it grasps left open.
         """
         target = self.targets[graspable.root.name.name]
+        table = context.world.get_body_by_name(name=SceneBody.TABLE)
         return TransportAction.from_graspable_by_closest_grasps(
-            graspable,
-            Pose(position=target.position, reference_frame=context.world.root),
-            context.robot.get_right_arm_if_specified(),
-            context.statechart_context(),
+            graspable=graspable,
+            goal_pose=target.pose(reference_frame=table),
+            arm=context.robot.get_right_arm_if_specified(),
+            context=context.statechart_context(),
         )
 
     def build_plan(self, context: TaskContext) -> StatechartNode:
@@ -422,13 +459,17 @@ class GarmiApartmentDemo(RobotTaskDemo):
         :raises TaskFailed: When an object is still held or ended too far from its
             target.
         """
+        world = context.world
         robot_bodies = set(context.robot.bodies)
+        table = world.get_body_by_name(name=SceneBody.TABLE)
         measurements = {}
         for name, target in self.targets.items():
-            body = context.world.get_body_by_name(name)
+            body = world.get_body_by_name(name=name)
             if body.parent_connection.parent in robot_bodies:
                 raise TaskFailed(f"GARMI still holds the {name}")
-            position = body.global_pose.to_np()[:3, 3]
+            # The targets are relative to the table, so the objects are measured there
+            # too.
+            position = world.compute_forward_kinematics_np(root=table, tip=body)[:3, 3]
             error = float(
                 np.linalg.norm(position - np.array([target.x, target.y, target.z]))
             )
@@ -440,16 +481,13 @@ class GarmiApartmentDemo(RobotTaskDemo):
 
 def demo() -> GarmiApartmentDemo:
     """
-    :return: The task in the apartment, GARMI at its start driving at the
-        demonstration's speed.
+    :return: The task in the apartment, GARMI at its start.
     """
     return GarmiApartmentDemo(
         environment=GarmiApartmentEnvironment(),
         robot=RobotSpecification(
             semantic_annotation_type=Garmi,
-            odom_T_robot_start=ScenePose.GARMI_START.value.transform,
-            drive_translation_velocity_limits=GarmiDrive.TRANSLATION.value,
-            drive_rotation_velocity_limits=GarmiDrive.ROTATION.value,
+            odometry_T_robot_start=ScenePose.GARMI_START.value.transform,
         ),
         name=NAME,
         task=TASK,

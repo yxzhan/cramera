@@ -1,15 +1,45 @@
 /**
  * A connection to a live publisher: polls its information, state, plan, statechart,
- * recording, the events its detectors saw and its debug markers, keeps only the newest
- * answers, and reports them to the application.
+ * recording, the events its detectors saw, its debug markers and its collision checks,
+ * keeps only the newest answers, and reports them to the application. A session waiting
+ * for a robot task follows only a run of it.
  */
 
-import { Capability, LiveInfoKey, LiveRoute, LiveSceneKey, LiveStateKey, MarkerOverlayKey, ViewerEvent } from '../protocol.js';
+import { isRobotTask } from '../core/robot-task.js';
+import { RequestFailed } from '../core/viewer-api.js';
+import { Capability, CollisionChecksKey, LiveInfoKey, LiveRoute, LiveSceneKey, LiveStateKey, MarkerOverlayKey, ViewerEvent } from '../protocol.js';
 
 /**
  * How often each part of the publisher is polled, in milliseconds.
  */
 export const PollInterval = Object.freeze({ INFO: 1000, STATE: 100, PLAN: 500, RECORDING: 1000, RESOLUTIONS: 400, QUERY_STEPS: 250, DETECTED_EVENTS: 500, MARKER_TOPICS: 2000 });
+
+/**
+ * How long a read may take before the publisher counts as busy, in milliseconds: a
+ * little longer than the viewer's relay waits, so a relayed read hears the relay say so,
+ * and a request that never settles does not keep its route from being polled again.
+ */
+export const READ_TIMEOUT = 35000;
+
+/**
+ * The status the viewer's relay answers with when the publisher took a request but did
+ * not answer it in time.
+ */
+const GATEWAY_TIMEOUT = 504;
+
+/**
+ * What a read returns when the publisher is there but did not answer in time.
+ */
+const BUSY = Symbol('busy');
+
+/**
+ * @param {Error} error Why a read failed.
+ * @returns {boolean} Whether the publisher took the request but did not answer it in
+ *   time, as opposed to not being there.
+ */
+function isBusy(error) {
+  return (error instanceof RequestFailed && error.status === GATEWAY_TIMEOUT) || error?.name === 'TimeoutError';
+}
 
 // %% callbacks
 
@@ -33,8 +63,13 @@ export class LiveListener {
    * @param {function(Object): void} showMarkers Draws a new marker overlay.
    * @param {function(Object): void} showMarkerTopics Shows the marker topics read and on
    *   offer.
+   * @param {function(boolean): void} showBusy Says whether the publisher took the
+   *   request for its information but did not answer it in time.
+   * @param {function(Object): void} showOtherRun Shows that the publisher runs another
+   *   robot task than the one the session waits for, given the publisher's information.
+   * @param {function(Object): void} showCollisionChecks Draws new collision checks.
    */
-  constructor(showScene, showState, showPlan, showStatechart, showRecording, showResolutions = () => {}, showQuerySteps = () => {}, shownRevision = () => null, showDetectedEvents = () => {}, showMarkers = () => {}, showMarkerTopics = () => {}) {
+  constructor(showScene, showState, showPlan, showStatechart, showRecording, showResolutions = () => {}, showQuerySteps = () => {}, shownRevision = () => null, showDetectedEvents = () => {}, showMarkers = () => {}, showMarkerTopics = () => {}, showBusy = () => {}, showOtherRun = () => {}, showCollisionChecks = () => {}) {
     /**
      * Shows the bundle of the publisher's world.
      * @type {function(string): void}
@@ -90,6 +125,21 @@ export class LiveListener {
      * @type {function(Object): void}
      */
     this.showMarkerTopics = showMarkerTopics;
+    /**
+     * Says whether the publisher is busy.
+     * @type {function(boolean): void}
+     */
+    this.showBusy = showBusy;
+    /**
+     * Shows that the publisher runs another robot task than the one waited for.
+     * @type {function(Object): void}
+     */
+    this.showOtherRun = showOtherRun;
+    /**
+     * Draws new collision checks.
+     * @type {function(Object): void}
+     */
+    this.showCollisionChecks = showCollisionChecks;
   }
 }
 
@@ -133,6 +183,13 @@ export class LiveSession {
   info = null;
 
   /**
+   * Whether the publisher took the last request for its information but did not answer
+   * it in time: it is there, but busy, and a connection stays up meanwhile.
+   * @type {boolean}
+   */
+  busy = false;
+
+  /**
    * The bundle signature whose scene is shown.
    * @type {string|null}
    */
@@ -157,22 +214,38 @@ export class LiveSession {
   #markersVersion = null;
 
   /**
+   * The version of the collision checks drawn, or null before any are.
+   * @type {number|null}
+   */
+  #collisionChecksVersion = null;
+
+  /**
    * The requests in flight, by route, so a slow answer is not overtaken.
    * @type {Set<string>}
    */
   #pending = new Set();
 
   /**
+   * The robot task whose run the session follows, by `RobotTaskKey`, or null to follow
+   * whatever runs.
+   * @type {Object|null}
+   */
+  #wanted;
+
+  /**
    * @param {import('./live-client.js').LiveClient} client The publisher's routes.
    * @param {{setInterval: Function, clearInterval: Function}} timers Starts and stops timers.
    * @param {import('../core/event-bus.js').EventBus} bus The bus connection changes are published on.
    * @param {LiveListener} listener What the session reports to.
+   * @param {Object|null} wanted The robot task whose run to follow, by `RobotTaskKey`, or
+   *   null to follow whatever runs.
    */
-  constructor(client, timers, bus, listener) {
+  constructor(client, timers, bus, listener, wanted = null) {
     this.client = client;
     this.#timers = timers;
     this.#bus = bus;
     this.#listener = listener;
+    this.#wanted = wanted;
   }
 
   /**
@@ -199,9 +272,18 @@ export class LiveSession {
     this.#intervals = [];
     if (this.info) this.#bus.publish(ViewerEvent.LIVE_DISCONNECTED, null);
     this.info = null;
+    this.busy = false;
     this.#shownSignature = null;
     this.#sceneShown = false;
     this.#markersVersion = null;
+    this.#collisionChecksVersion = null;
+  }
+
+  /**
+   * @returns {boolean} Whether the publisher's scene is shown.
+   */
+  get showsScene() {
+    return this.#sceneShown;
   }
 
   /**
@@ -219,19 +301,30 @@ export class LiveSession {
     this.#sceneShown = true;
     this.#sequenceNumber = -1;
     this.#markersVersion = null;
+    this.#collisionChecksVersion = null;
   }
 
   /**
    * Read the publisher's information; when the world's model changed, have the
-   * publisher bundle it unless it names its bundle already, and show that bundle.
+   * publisher bundle it unless it names its bundle already, and show that bundle. A
+   * publisher that is busy keeps its connection. A run of another robot task than the one
+   * waited for is not followed: the session waits as for a publisher that does not
+   * answer, and the last state stays shown.
    * @returns {Promise<void>} Settles once read or failed.
    */
   async pollInfo() {
-    const info = await this.#once(LiveRoute.INFO);
+    const info = await this.#attempt(LiveRoute.INFO);
     if (info === undefined) return;
-    if (info === null) {
+    this.#noteBusy(info === BUSY);
+    if (info === BUSY) return;
+    const followed = info !== null && (!this.#wanted || isRobotTask(this.#wanted, info[LiveInfoKey.ROBOT_TASK] ?? null));
+    if (!followed) {
       if (this.info) this.#bus.publish(ViewerEvent.LIVE_DISCONNECTED, null);
       this.info = null;
+      if (info === null) return;
+      this.#shownSignature = null;
+      this.#sceneShown = false;
+      this.#listener.showOtherRun(info);
       return;
     }
     if (!this.info) this.#bus.publish(ViewerEvent.LIVE_CONNECTED, info);
@@ -247,7 +340,7 @@ export class LiveSession {
 
   /**
    * Read the world state and apply it when it is newer than the last one, and the marker
-   * overlay when the state names a version not drawn yet.
+   * overlay and the collision checks when the state names a version not drawn yet.
    * @returns {Promise<void>} Settles once read or failed.
    */
   async pollState() {
@@ -258,7 +351,10 @@ export class LiveSession {
       this.#sequenceNumber = state[LiveStateKey.SEQUENCE_NUMBER];
       this.#listener.showState(state);
     }
-    await this.#readMarkers(state[LiveStateKey.MARKERS_VERSION]);
+    await Promise.all([
+      this.#readMarkers(state[LiveStateKey.MARKERS_VERSION]),
+      this.#readCollisionChecks(state[LiveStateKey.COLLISION_CHECKS_VERSION]),
+    ]);
   }
 
   /**
@@ -283,6 +379,20 @@ export class LiveSession {
     if (!overlay || !this.#sceneShown) return;
     this.#markersVersion = overlay[MarkerOverlayKey.VERSION];
     this.#listener.showMarkers(overlay);
+  }
+
+  /**
+   * Read the collision checks unless their version is drawn; a version that could not
+   * be read is read again with the next poll.
+   * @param {number|undefined} version The version a state names.
+   * @returns {Promise<void>} Settles once read or failed.
+   */
+  async #readCollisionChecks(version) {
+    if (version === undefined || version === this.#collisionChecksVersion || !this.offers(Capability.COLLISION_CHECKS)) return;
+    const checks = await this.#once(LiveRoute.COLLISION_CHECKS);
+    if (!checks || !this.#sceneShown) return;
+    this.#collisionChecksVersion = checks[CollisionChecksKey.VERSION];
+    this.#listener.showCollisionChecks(checks);
   }
 
   /**
@@ -326,7 +436,7 @@ export class LiveSession {
    */
   async pollQuerySteps() {
     if (!this.info || !this.offers(Capability.QUERY_STEPS)) return;
-    const steps = await this.#once(LiveRoute.QUERY_STEPS, () => this.client.readQuerySteps(this.#listener.shownRevision()));
+    const steps = await this.#once(LiveRoute.QUERY_STEPS, (signal) => this.client.readQuerySteps(this.#listener.shownRevision(), signal));
     if (steps) this.#listener.showQuerySteps(steps);
   }
 
@@ -342,16 +452,40 @@ export class LiveSession {
 
   /**
    * @param {string} route A `LiveRoute` value.
-   * @param {function(): Promise<Object>} read Reads the route; a plain read by default.
+   * @param {function(AbortSignal): Promise<Object>} read Reads the route, cancelled by
+   *   the signal; a plain read by default.
    * @returns {Promise<Object|null|undefined>} The answer, null when the publisher did
    *   not answer, undefined when a request to the route is still in flight.
    */
-  async #once(route, read = () => this.client.read(route)) {
+  async #once(route, read) {
+    const answer = await this.#attempt(route, read);
+    return answer === BUSY ? null : answer;
+  }
+
+  /**
+   * @param {string} route A `LiveRoute` value.
+   * @param {function(AbortSignal): Promise<Object>} read Reads the route, cancelled by
+   *   the signal; a plain read by default.
+   * @returns {Promise<Object|null|undefined|symbol>} The answer, `BUSY` when the
+   *   publisher took the request but did not answer it in time, null when it did not
+   *   answer otherwise, undefined when a request to the route is still in flight.
+   */
+  async #attempt(route, read = (signal) => this.client.read(route, signal)) {
     if (this.#pending.has(route)) return undefined;
     this.#pending.add(route);
-    const answer = await read().catch(() => null);
+    const answer = await read(AbortSignal.timeout(READ_TIMEOUT)).catch((error) => (isBusy(error) ? BUSY : null));
     this.#pending.delete(route);
     return answer;
+  }
+
+  /**
+   * @param {boolean} busy Whether the publisher took the last request for its
+   *   information but did not answer it in time.
+   */
+  #noteBusy(busy) {
+    if (busy === this.busy) return;
+    this.busy = busy;
+    this.#listener.showBusy(busy);
   }
 
   /**

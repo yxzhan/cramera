@@ -2,11 +2,11 @@
 Moving the PR2 between its stands in the laboratory, tucking its arm in, and moving
 hinged parts such as a door or a lid while the gripper holds them.
 
-The laboratory's demos take the drive out of the controller while the arms work; a drive
-hands it back for its own motion only, and lets the base come up to the edge of the
-bench. What keeps the base where it stands while the arm works is the base hold of each
-motion: CRAM's tool motions hold it, and the tucking and the door and lid motions here
-hold it too, so collision avoidance cannot push it away.
+What keeps the base where it stands while the arm works is the base hold of each step:
+CRAM's tool goals hold it, and the tucking, the gripper steps, the opening of the gripper
+before a grasp and the door and lid motions here hold it too, so collision avoidance
+cannot push it away. A drive alone moves the base, and lets it come up to the edge of
+the bench.
 """
 
 from __future__ import annotations
@@ -15,28 +15,29 @@ from dataclasses import dataclass
 
 from typing_extensions import List
 
-from coraplex.plans.executables import Executable
-from coraplex.plans.factories import execute_single, sequential
-from coraplex.plans.plan_node import ExecutionBoundaryNode, PlanNode
-from coraplex.robot_plans.actions.base import ActionDescription
+from coraplex.robot_plans.actions.base import GoalAction, ParallelAction
+from coraplex.robot_plans.actions.core.pick_up import GraspingAction, ReachAction
 from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
-from coraplex.robot_plans.motions.base import BaseMotion
-from coraplex.robot_plans.motions.robot_body import MoveJointsMotion
-from giskardpy.motion_statechart.binding_policy import GoalBindingPolicy
-from giskardpy.motion_statechart.data_types import DefaultWeights
-from giskardpy.motion_statechart.goals.collision_avoidance import (
-    UpdateTemporaryCollisionRules,
-)
-from giskardpy.motion_statechart.goals.open_close import Close, Open
-from giskardpy.motion_statechart.goals.templates import Parallel
-from giskardpy.motion_statechart.graph_node import MotionStatechartNode
+from coraplex.robot_plans.mixins import OperatesGripper
+from cramph.composites import Parallel
+from cramph.node import StatechartNode
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from giskardpy.motion_statechart.tasks.grasped_mechanism import (
+    ArticulateGraspedMechanism,
+)
+from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
+from giskardpy.motion_statechart.weights import DefaultWeights
+from semantic_digital_twin.collision_checking.collision_matrix import CollisionRule
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionBetweenGroups,
+    AllowCollisionForEndEffector,
 )
+from semantic_digital_twin.datastructures.definitions import GripperState
+from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.robot_parts import Arm
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.world_entity import Body
 
 DRIVE_VELOCITY = 0.25
@@ -54,57 +55,11 @@ DRIVE_ORIENTATION_TOLERANCE = 0.005
 How far the base may stop turned from its stand's heading, in radians.
 """
 
-# %% drive control
-
-
-@dataclass
-class DriveControl(Executable):
-    """
-    Hands the robot's drive to the controller, or takes it back.
-    """
-
-    controlled: bool = True
-    """
-    Whether the controller may move the drive from now on.
-    """
-
-    def execute(self) -> None:
-        world = self.context.world
-        with world.modify_world():
-            world.set_dofs_has_hardware_interface(
-                self.context.robot.drive.active_dofs, self.controlled
-            )
-
-
-@dataclass(eq=False, repr=False)
-class DriveControlNode(ExecutionBoundaryNode):
-    """
-    A plan step between two motions that hands the drive to the controller or takes it
-    back.
-    """
-
-    controlled: bool = True
-    """
-    Whether the controller may move the drive after this step.
-    """
-
-    def notify(self) -> None:
-        """
-        This step has no children to expand.
-        """
-
-    def parse(self) -> DriveControl:
-        """
-        :return: The executable that changes who moves the drive.
-        """
-        return DriveControl(context=self.context, controlled=self.controlled)
-
-
 # %% driving
 
 
-@dataclass
-class DriveMotion(BaseMotion):
+@dataclass(eq=False, repr=False, kw_only=True)
+class DriveAction(GoalAction):
     """
     Drives the base straight to a stand, up to furniture's edge if the stand is there.
 
@@ -112,18 +67,15 @@ class DriveMotion(BaseMotion):
     the torso and the head still keep theirs.
     """
 
-    target: Pose
+    target: Pose3Dimensional
     """
     Where the base stands at the end, facing along the pose's x axis.
     """
 
-    linear_velocity: float = DRIVE_VELOCITY
+    cruise_linear_velocity: float = DRIVE_VELOCITY
     """
     How fast the base drives, in metres per second.
     """
-
-    def perform(self) -> None:
-        return
 
     def base_bodies(self) -> List[Body]:
         """
@@ -149,70 +101,41 @@ class DriveMotion(BaseMotion):
             entity = entity.parent_connection.parent
         return False
 
-    @property
-    def _motion_chart(self) -> MotionStatechartNode:
+    def create_temporary_collision_rules(self) -> List[CollisionRule]:
+        """
+        :return: An allowance for the base to come up to the furniture.
+        """
         environment = [
             body
             for body in self.world.bodies
             if body not in self.robot.bodies and body.has_collision()
         ]
-        return Parallel(
-            [
-                CartesianPose(
-                    root_link=self.world.root,
-                    tip_link=self.robot.root,
-                    goal_pose=self.target,
-                    reference_linear_velocity=self.linear_velocity,
-                    translation_threshold=DRIVE_POSITION_TOLERANCE,
-                    orientation_threshold=DRIVE_ORIENTATION_TOLERANCE,
-                    binding_policy=GoalBindingPolicy.Bind_on_start,
-                    weight=DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE,
-                    name=self.__class__.__name__,
-                ),
-                UpdateTemporaryCollisionRules(
-                    temporary_rules=[
-                        AllowCollisionBetweenGroups(
-                            body_group_a=self.base_bodies(),
-                            body_group_b=environment,
-                        )
-                    ]
-                ),
-            ],
-            name=self.__class__.__name__,
-        )
+        return [
+            AllowCollisionBetweenGroups(
+                body_group_a=self.base_bodies(), body_group_b=environment
+            )
+        ]
 
-
-@dataclass
-class DriveAction(ActionDescription):
-    """
-    Drives the robot to a stand while the controller may move its drive, and takes the
-    drive back once it stands there.
-    """
-
-    target: Pose
-    """
-    Where the base stands at the end, facing along the pose's x axis.
-    """
-
-    @property
-    def _action_plan(self) -> PlanNode:
-        return sequential(
-            [
-                DriveControlNode(controlled=True),
-                DriveMotion(self.target),
-                DriveControlNode(controlled=False),
-            ]
+    def create_goal(self) -> StatechartNode:
+        return CartesianPose(
+            name=type(self).__name__,
+            kinematic_chain=KinematicChain(root=self.world.root, tip=self.robot.root),
+            goal_pose=self.target,
+            cruise_linear_velocity=self.cruise_linear_velocity,
+            position_threshold=DRIVE_POSITION_TOLERANCE,
+            orientation_threshold=DRIVE_ORIENTATION_TOLERANCE,
+            weight=DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE,
         )
 
 
 # %% mechanisms
 
 
-@dataclass
-class MechanismMotion(BaseMotion):
+@dataclass(eq=False, repr=False, kw_only=True)
+class MechanismAction(ParallelAction):
     """
     Moves a door, a lid or another part on a joint of one degree of freedom to a
-    position, while the gripper keeps its hold on the part.
+    position, while the gripper keeps its hold on the part and the base stands still.
     """
 
     part: Body
@@ -231,53 +154,119 @@ class MechanismMotion(BaseMotion):
     Where the joint ends, in its own unit.
     """
 
-    def perform(self) -> None:
-        return
-
     @property
     def joint(self) -> ActiveConnection1DOF:
         """
         The joint the part moves on.
         """
-        return self.part.get_first_parent_connection_of_type(ActiveConnection1DOF)
-
-    @property
-    def _motion_chart(self) -> MotionStatechartNode:
-        goal = Open if self.position >= self.joint.position else Close
-        return Parallel(
-            [
-                goal(
-                    tip_link=self.arm.end_effector.tool_frame,
-                    environment_link=self.part,
-                    goal_joint_state=self.position,
-                    mechanism_weight=DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE,
-                    name=self.__class__.__name__,
-                ),
-                *self.keep_base_still(),
-            ],
-            name=self.__class__.__name__,
+        return self.part.get_first_parent_connection_of_type(
+            connection_type=ActiveConnection1DOF
         )
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [
+            ArticulateGraspedMechanism(
+                name=type(self).__name__,
+                tip_link=self.arm.end_effector.tool_frame,
+                environment_link=self.part,
+                goal_position=self.position,
+                holding_end_effector=self.arm.end_effector,
+                mechanism_weight=DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE,
+            ),
+            *self.keep_base_still(),
+        ]
+
+
+# %% grippers
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class HeldBaseGripperAction(OperatesGripper, ParallelAction):
+    """
+    Opens or closes a gripper, with the base held where it stands; the gripper may touch
+    what it is around.
+    """
+
+    arm: Arm
+    """
+    The arm whose gripper moves.
+    """
+
+    state: GripperState
+    """
+    Whether the gripper opens or closes.
+    """
+
+    def create_temporary_collision_rules(self) -> List[CollisionRule]:
+        return [AllowCollisionForEndEffector(end_effector=self.arm.end_effector)]
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [
+            self.gripper_goal_type.create_gripper_goal(
+                configuration=self.arm.end_effector.default_configuration(
+                    state_type=self.state
+                )
+            ),
+            *self.keep_base_still(),
+        ]
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class HeldBaseReachAction(ReachAction):
+    """
+    CRAM's reach, with the base held while the gripper opens at the pre-pose too: CRAM's
+    tool goals hold the base, its opening of the gripper does not.
+    """
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [
+            (
+                Parallel(nodes=[step, *self.keep_base_still()])
+                if isinstance(step, self.gripper_goal_type)
+                else step
+            )
+            for step in super().create_steps()
+        ]
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class HeldBaseGraspingAction(GraspingAction):
+    """
+    CRAM's grasp, reaching as :class:`HeldBaseReachAction` does, so the base stays held
+    while the gripper opens before the final approach.
+    """
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [
+            (
+                HeldBaseReachAction(**step.designator_parameter)
+                if type(step) is ReachAction
+                else step
+            )
+            for step in super().create_steps()
+        ]
 
 
 # %% arms
 
 
-@dataclass
-class HeldBaseJointsMotion(MoveJointsMotion):
+@dataclass(eq=False, repr=False, kw_only=True)
+class HeldBaseJointsAction(ParallelAction):
     """
-    CRAM's motion of named joints, with the base held where it stands so that collision
-    avoidance cannot move it.
+    Moves named joints to positions, with the base held where it stands so that
+    collision avoidance cannot move it.
     """
 
-    @property
-    def _motion_chart(self) -> MotionStatechartNode:
-        return Parallel(
-            [super()._motion_chart, *self.keep_base_still()],
-            name=self.__class__.__name__,
-        )
+    goal_state: JointState
+    """
+    The joints and where they end.
+    """
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [JointPositionList(goal_state=self.goal_state), *self.keep_base_still()]
 
 
-@dataclass
+@dataclass(eq=False, repr=False, kw_only=True)
 class TuckArmsAction(ParkArmsAction):
     """
     CRAM's parking of the arms, with the base held where it stands.
@@ -292,17 +281,21 @@ class TuckArmsAction(ParkArmsAction):
     station the same start.
     """
 
-    @property
-    def _action_plan(self) -> PlanNode:
-        names, positions = self.get_joint_poses()
-        if self.raise_torso:
-            for connection in self.robot.torso.active_connections:
-                names.append(connection.name.name)
-                positions.append(connection.dof.limits.upper.position)
-        return execute_single(
-            HeldBaseJointsMotion(
-                names=names,
-                positions=positions,
-                max_joint_velocity=self.max_joint_velocity,
-            )
+    def park_joint_state(self) -> JointState:
+        """
+        :return: The arms' park positions, with the torso at its top if it is raised.
+        """
+        state = super().park_joint_state()
+        if not self.raise_torso:
+            return state
+        torso = self.robot.torso.active_connections
+        return JointState(
+            connections=[*state.connections, *torso],
+            target_values=[
+                *state.target_values,
+                *(connection.dof.limits.upper.position for connection in torso),
+            ],
         )
+
+    def create_steps(self) -> List[StatechartNode]:
+        return [*super().create_steps(), *self.keep_base_still()]

@@ -1,11 +1,18 @@
 """
-Trajectories, statecharts, lighting and the scenes index.
+Trajectories, statecharts, collision checks, lighting and the scenes index.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from cramera_protocol.bundle.collision_checks import (
+    NO_COLLISION_CHECKS,
+    CollisionProximity,
+    RecordedCollisionChecks,
+    RecordedCollisionChecksKey,
+)
+from cramera_protocol.bundle.files import BundleFile
 from cramera_protocol.bundle.index import (
     IndexKey,
     InvalidSceneName,
@@ -15,6 +22,7 @@ from cramera_protocol.bundle.index import (
     SceneName,
 )
 from cramera_protocol.bundle.lighting import Lighting, LightingKey
+from cramera_protocol.bundle.scene import SceneDescription, SceneKey
 from cramera_protocol.bundle.statecharts import Statecharts, StatechartsKey
 from cramera_protocol.bundle.trajectory import Trajectory, TrajectoryKey
 from cramera_protocol.geometry import Pose, Vector3
@@ -54,6 +62,45 @@ def test_statecharts_map_frames_to_moments(read_json):
         chart = statecharts.charts[moment.chart]
         assert len(moment.life_cycles) == len(chart.nodes)
     assert Statecharts.from_json(statecharts.to_json()) == statecharts
+
+
+# %% collision checks
+
+
+def test_recorded_collision_checks_map_frames_to_results(read_json):
+    data = read_json("collision_checks_excerpt.json")
+    recorded = RecordedCollisionChecks.from_json(data)
+    assert recorded.frames == data[RecordedCollisionChecksKey.FRAMES]
+    assert recorded.frames[0] == NO_COLLISION_CHECKS
+    for position in recorded.frames:
+        for check in recorded.sets[position] if position >= 0 else []:
+            assert 0 <= check.pair < len(recorded.pairs)
+    assert recorded.sets[1][1].proximity is CollisionProximity.VIOLATED
+    assert RecordedCollisionChecks.from_json(recorded.to_json()) == recorded
+
+
+def test_a_collision_pair_is_told_apart_by_its_bodies_and_its_rule(read_json):
+    recorded = RecordedCollisionChecks.from_json(
+        read_json("collision_checks_excerpt.json")
+    )
+    first, second = recorded.pairs
+    identities = {first.identity(), second.identity()}
+    assert len(identities) == 2
+    assert (
+        first.identity()
+        == RecordedCollisionChecks.from_json(recorded.to_json()).pairs[0].identity()
+    )
+
+
+def test_a_scene_names_its_collision_checks_file():
+    scene = SceneDescription.from_json(
+        {
+            SceneKey.NAME: "run",
+            SceneKey.COLLISION_CHECKS: BundleFile.COLLISION_CHECKS.value,
+        }
+    )
+    assert scene.collision_checks == BundleFile.COLLISION_CHECKS
+    assert SceneDescription.from_json({SceneKey.NAME: "run"}).collision_checks is None
 
 
 # %% lighting
@@ -105,3 +152,8 @@ def test_valid_scene_names_are_accepted(name):
 def test_invalid_scene_names_are_refused(name):
     with pytest.raises(InvalidSceneName):
         SceneName(name)
+
+
+def test_only_the_reserved_names_are_reserved():
+    assert all(SceneName.is_reserved(name) for name in ReservedSceneName)
+    assert not SceneName.is_reserved("pr2_kitchen")

@@ -132,7 +132,11 @@ class RobotRoster:
         """
         :return: The robot annotations, in the order the world holds them.
         """
-        return list(self.world.get_semantic_annotations_by_type(AbstractRobot))
+        return list(
+            self.world.get_semantic_annotations_by_type(
+                semantic_annotation_type=AbstractRobot
+            )
+        )
 
     @staticmethod
     def identifier(robot: AbstractRobot) -> str:

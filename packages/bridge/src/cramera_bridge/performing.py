@@ -83,9 +83,9 @@ class TaskContext:
         """
         if self.next_context is None:
             self.next_context = StatechartContext.with_extensions(
-                self.world,
-                [
-                    RobotAccess(self.robot),
+                world=self.world,
+                extensions=[
+                    RobotAccess(robot=self.robot),
                     StatementGrounding(
                         query_backend=self.query_backend,
                         sampling_seed=self.sampling_seed,
@@ -141,7 +141,7 @@ class PlanPerformance:
         :return: A new executor with a context of its own.
         """
         return self.executor_type(
-            context.take_statechart_context(),
+            context=context.take_statechart_context(),
             collision_avoidance=self.collision_avoidance,
             extensions=[*self.extensions, *extensions],
         )
@@ -164,9 +164,9 @@ class PlanPerformance:
         """
         executor = self.executor(context, extensions)
         statechart = Statechart(context=executor.context)
-        statechart.add_node(plan)
+        statechart.add_node(node=plan)
         try:
-            executor.compile(statechart)
+            executor.compile(statechart=statechart)
             executor.execute()
         finally:
             executor.close()

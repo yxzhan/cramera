@@ -4,7 +4,9 @@ Routing, the origin policy and the server.
 
 from __future__ import annotations
 
+import http.client
 import json
+import os
 import socket
 import urllib.error
 import urllib.request
@@ -25,11 +27,13 @@ from cramera.http.addresses import (
     url_of,
 )
 from cramera.http.messages import (
+    CacheDirective,
     Header,
     HttpMethod,
     MediaType,
     Request,
     Response,
+    entity_tag,
 )
 from cramera.http.origin import KEY_COOKIE, KEY_PARAMETER, OriginPolicy
 from cramera.http.routing import ExactRoute, PrefixRoute, Router
@@ -169,6 +173,66 @@ def test_media_types_follow_file_suffixes(tmp_path):
     assert MediaType.of_path(tmp_path / "m.GLB") is MediaType.GLB
     assert MediaType.of_path(tmp_path / "robot.urdf") is MediaType.XML
     assert MediaType.of_path(tmp_path / "data.unknown") is MediaType.BINARY
+
+
+# %% revalidation
+
+
+@pytest.fixture
+def mesh(tmp_path) -> Path:
+    path = tmp_path / "arm.stl"
+    path.write_bytes(b"solid arm")
+    return path
+
+
+def test_answers_a_route_builds_are_never_kept(mesh):
+    for answer in (
+        Response.of_json({"a": 1}),
+        Response.of_text("a"),
+        Response.of_file(mesh),
+        Response.of_error(HTTPStatus.NOT_FOUND, "gone"),
+    ):
+        assert answer.cache is CacheDirective.NO_STORE
+        assert Header.ETAG not in answer.headers
+
+
+def test_a_revalidated_file_carries_its_version(mesh):
+    answer = Response.of_revalidated_file(mesh, request())
+    assert answer.status is HTTPStatus.OK
+    assert (answer.body, answer.media_type) == (b"solid arm", MediaType.STL)
+    assert answer.cache is CacheDirective.NO_CACHE
+    assert answer.headers == {Header.ETAG: entity_tag(mesh)}
+
+
+@pytest.mark.parametrize(
+    "kept", ["{tag}", "W/{tag}", '"other", {tag}', 'W/"other",W/{tag}', "*"]
+)
+def test_a_request_naming_the_kept_version_is_answered_without_content(mesh, kept):
+    tag = entity_tag(mesh)
+    asked = request(**{Header.IF_NONE_MATCH: kept.format(tag=tag)})
+    answer = Response.of_revalidated_file(mesh, asked)
+    assert answer.status is HTTPStatus.NOT_MODIFIED
+    assert answer.body == b""
+    assert answer.cache is CacheDirective.NO_CACHE
+    assert answer.headers == {Header.ETAG: tag}
+
+
+def test_a_request_naming_another_version_gets_the_file(mesh):
+    asked = request(**{Header.IF_NONE_MATCH: '"other"'})
+    assert Response.of_revalidated_file(mesh, asked).body == b"solid arm"
+
+
+def test_a_file_written_again_has_a_new_version(mesh):
+    kept = entity_tag(mesh)
+    written = mesh.stat().st_mtime_ns
+    mesh.write_bytes(b"solid gripper")
+    longer = entity_tag(mesh)
+    mesh.write_bytes(b"solid limb")
+    os.utime(mesh, ns=(written + 1, written + 1))
+    later = entity_tag(mesh)
+    assert len({kept, longer, later}) == 3
+    asked = request(**{Header.IF_NONE_MATCH: kept})
+    assert Response.of_revalidated_file(mesh, asked).body == b"solid limb"
 
 
 # %% origin policy
@@ -387,6 +451,40 @@ def test_the_server_answers_a_page_that_asks_for_hundreds_of_files_at_once(answe
 
         with ThreadPoolExecutor(max_workers=250) as pool:
             assert set(pool.map(status, range(250))) == {HTTPStatus.OK}
+
+
+def exchange(connection, path, **headers) -> http.client.HTTPResponse:
+    """
+    :return: The answer to a GET of the path over the kept connection, read.
+    """
+    connection.request(HttpMethod.GET, path, headers=headers)
+    answer = connection.getresponse()
+    answer.read()
+    return answer
+
+
+def test_the_server_answers_a_kept_file_with_304_and_no_content(answerer):
+    path = ViewerRoute.SCENE_FILES + "cell/meshes/arm%20base.stl"
+    with HttpServer(answerer=answerer) as server:
+        connection = http.client.HTTPConnection("127.0.0.1", server.bound_port())
+        sent = exchange(connection, path)
+        assert sent.status == HTTPStatus.OK
+        assert sent.headers[Header.CACHE_CONTROL] == CacheDirective.NO_CACHE
+        tag = sent.headers[Header.ETAG]
+        kept = exchange(connection, path, **{Header.IF_NONE_MATCH: tag})
+        assert kept.status == HTTPStatus.NOT_MODIFIED
+        assert (kept.headers[Header.ETAG], kept.headers[Header.CACHE_CONTROL]) == (
+            tag,
+            CacheDirective.NO_CACHE,
+        )
+        assert kept.headers[Header.CONTENT_LENGTH] is None
+        assert kept.headers[Header.CONTENT_TYPE] is None
+        # the 304 sent no content, so the connection still answers the next request
+        info = exchange(connection, ViewerRoute.INFO)
+        assert info.status == HTTPStatus.OK
+        assert info.headers[Header.CACHE_CONTROL] == CacheDirective.NO_STORE
+        assert info.headers[Header.ETAG] is None
+        connection.close()
 
 
 def test_the_url_brackets_an_ipv6_host(answerer):

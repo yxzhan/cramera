@@ -30,7 +30,9 @@ from cramera_protocol.geometry import Pose
 from cramera_protocol.live import Capability, LiveRoute
 from cramera_protocol.live_messages import MarkerKind, MarkerTopicRequest, MarkerTopics
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 
 from ..dataset.live_worlds import (
     Header,
@@ -162,8 +164,10 @@ def move_milk(kitchen, x: float) -> None:
     """
     Put the milk at another place along the table.
     """
-    kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        x, 0.1, 0.9, reference_frame=kitchen.root
+    kitchen.milk_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=x, y=0.1, z=0.9, reference_frame=kitchen.root
+        )
     )
 
 

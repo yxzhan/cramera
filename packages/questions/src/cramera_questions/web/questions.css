@@ -92,3 +92,8 @@
 .answer .translation { display: grid; gap: 2px; margin: 4px 0; }
 .answer .translation-language { margin: 0; font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-muted); }
 .answer .translation pre { margin: 0; padding: 6px 8px; overflow-x: auto; font: 11px var(--mono); border-radius: var(--radius); background: var(--surface-sunken); }
+
+/* %% waiting: the graph tab's centred message stacks the waiting sign over its text */
+
+.graph-empty.busy { align-content: center; gap: 10px; }
+.graph-empty.busy::before { width: 1.4em; height: 1.4em; margin: 0; }

@@ -9,11 +9,18 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from typing_extensions import List, Optional
+from typing_extensions import List, Optional, Self
 
+from cramera_protocol.bundle.scene import SceneDescription
 from cramera_protocol.document import JsonDocument, document_field
 from cramera_protocol.exceptions import ProtocolError
+from cramera_protocol.robot_task import RobotTask
 from cramera_protocol.version import CURRENT_VERSION, UNVERSIONED, ProtocolVersion
+
+MAXIMUM_SCENE_NAME_LENGTH = 64
+"""
+How many characters a bundle name holds at most.
+"""
 
 # %% names
 
@@ -47,7 +54,8 @@ class InvalidSceneName(ProtocolError):
 
     def message(self) -> str:
         return (
-            f"{self.name!r} is not a scene name: use 1 to 64 letters, digits, "
+            f"{self.name!r} is not a scene name: use 1 to "
+            f"{MAXIMUM_SCENE_NAME_LENGTH} letters, digits, "
             f"'_' or '-', and not one of {[member.value for member in ReservedSceneName]}."
         )
 
@@ -71,12 +79,22 @@ class SceneName:
     def is_valid(text: str) -> bool:
         """
         :param text: A proposed bundle name.
-        :return: Whether it is 1 to 64 letters, digits, ``_`` or ``-`` and not
-            reserved.
+        :return: Whether it is 1 to :data:`MAXIMUM_SCENE_NAME_LENGTH` letters, digits,
+            ``_`` or ``-`` and not reserved.
         """
-        return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", text) is not None and text not in {
-            member.value for member in ReservedSceneName
-        }
+        pattern = rf"[A-Za-z0-9_-]{{1,{MAXIMUM_SCENE_NAME_LENGTH}}}"
+        allowed = re.fullmatch(pattern, text) is not None
+        return allowed and not SceneName.is_reserved(text)
+
+    @staticmethod
+    def is_reserved(text: str) -> bool:
+        """
+        :param text: A bundle name.
+        :return: Whether it is a :class:`ReservedSceneName`: the live world or a
+            recording before it is saved, which the live publisher writes while pages
+            show it.
+        """
+        return text in {member.value for member in ReservedSceneName}
 
 
 # %% index
@@ -112,6 +130,16 @@ class IndexEntryKey(StrEnum):
     The revision of the recording.
     """
 
+    ROBOT_TASK = "robotTask"
+    """
+    The robot task the bundle shows, by the identifiers a page address names it with.
+    """
+
+    RECORDED_AT = "recordedAt"
+    """
+    When the run was saved.
+    """
+
 
 @dataclass(kw_only=True)
 class SceneIndexEntry(JsonDocument):
@@ -143,6 +171,36 @@ class SceneIndexEntry(JsonDocument):
     """
     The revision of the recording, when one task was recorded several times.
     """
+
+    robot_task: Optional[RobotTask] = document_field(
+        IndexEntryKey.ROBOT_TASK, default=None
+    )
+    """
+    The robot task the bundle shows, or None for a bundle no robot task demo recorded.
+    """
+
+    recorded_at: Optional[str] = document_field(IndexEntryKey.RECORDED_AT, default=None)
+    """
+    When the run was saved, as an ISO 8601 date and time in UTC; of the bundles of one
+    robot task a page address names, the most recent is opened.
+    """
+
+    @classmethod
+    def of_scene(cls, name: str, scene: SceneDescription) -> Self:
+        """
+        :param name: The bundle's name.
+        :param scene: The bundle's scene description.
+        :return: How the pickers offer the bundle: the robot's label a person gave, else
+            the robot's name, and the scene's own labels, robot task and save time.
+        """
+        return cls(
+            name=name,
+            robot=scene.robot_name or ("" if scene.robot is None else scene.robot.name),
+            environment=scene.environment_name,
+            task=scene.task,
+            robot_task=scene.robot_task,
+            recorded_at=scene.recorded_at,
+        )
 
 
 class IndexKey(StrEnum):

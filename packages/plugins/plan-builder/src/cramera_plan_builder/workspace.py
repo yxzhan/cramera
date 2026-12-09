@@ -56,6 +56,12 @@ Separates an object library's name from a file's path in the library.
 # %% modules
 
 
+KRROOD_INTROSPECTION = "krrood.class_diagrams"
+"""
+The module of krrood that robot parts are read with.
+"""
+
+
 class CramModule(StrEnum):
     """
     The top-level modules a plan's catalog and its demo import.
@@ -81,11 +87,20 @@ class CramModule(StrEnum):
     The robot task demo a generated demo runs as.
     """
 
+    @property
+    def module(self) -> str:
+        """
+        The module with code of its own that is found where this one is installed:
+        krrood's class introspection, since krrood is a namespace its distributions
+        share, else this module itself.
+        """
+        return KRROOD_INTROSPECTION if self is CramModule.KRROOD else self.value
+
 
 ModuleFinder = Callable[[str], Optional[ModuleSpec]]
 """
-Finds a top-level module without importing it; :func:`importlib.util.find_spec` outside
-of tests.
+Finds a module without importing it, its package aside; :func:`importlib.util.find_spec`
+outside of tests.
 """
 
 
@@ -117,9 +132,13 @@ class CramModules:
     def is_installed(self, module: CramModule) -> bool:
         """
         :param module: A top-level module.
-        :return: Whether a module with code of its own is found under that name.
+        :return: Whether its module with code of its own is found.
         """
-        specification = self.finder(module)
+        try:
+            specification = self.finder(module.module)
+        except ModuleNotFoundError:
+            # finding a submodule looks for its package first
+            return False
         return specification is not None and specification.origin is not None
 
 
@@ -176,6 +195,7 @@ class CramWorkspace(ABC):
         """
         :return: The directory holding the object meshes.
         :raises CramUnavailable: Without the workspace.
+        :raises ViewerError: When the workspace's object meshes are not installed.
         """
 
     @abstractmethod
@@ -218,6 +238,8 @@ class CramWorkspace(ABC):
             description, mesh or texture.
         :return: The file.
         :raises CramUnavailable: Without the workspace.
+        :raises ViewerError: For a mesh of the object directory, when the workspace's
+            object meshes are not installed.
         :raises PathOutsideDirectory: For a path leaving the directory or the library.
         :raises FileNotInDirectory: For a missing file or one that is no mesh, material
             library, texture or description.

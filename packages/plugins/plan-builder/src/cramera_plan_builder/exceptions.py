@@ -11,6 +11,7 @@ from pathlib import Path
 from typing_extensions import Any, List
 
 from cramera.exceptions import ViewerError
+from cramera_protocol.bundle.index import MAXIMUM_SCENE_NAME_LENGTH
 
 # %% base
 
@@ -111,8 +112,8 @@ class InvalidPlanName(PlanBuilderError):
 
     def message(self) -> str:
         return (
-            f"{self.name!r} cannot name a demo and its recording: use 1 to 64 "
-            f"letters, digits, '_' or '-'."
+            f"{self.name!r} cannot name a demo and its recording: use 1 to "
+            f"{MAXIMUM_SCENE_NAME_LENGTH} letters, digits, '_' or '-'."
         )
 
 

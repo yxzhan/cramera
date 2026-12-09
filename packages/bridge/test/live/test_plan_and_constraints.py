@@ -18,7 +18,15 @@ from cramera_bridge.exceptions import (
 from coraplex.robot_plans.actions.composite.transporting import MoveAndPickUpAction
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
-from cramera_bridge.live.plan import DesignatorSummary, PLAN_NODE_PREFIX, PlanNodeStatus
+from coraplex.robot_plans.actions.core.placing import PlaceAction
+from cramera_bridge.live.plan import (
+    DesignatorSummary,
+    PLAN_NODE_PREFIX,
+    POSE_SET_ON_START,
+    PlanNodeStatus,
+)
+from cramera_bridge.performing import TaskContext
+from cramera_bridge.plans.world import PlannedGraspable
 from cramera_protocol.live import LiveRoute
 from cramera_protocol.live_messages import (
     ConstraintActivation,
@@ -30,21 +38,27 @@ from cramera_protocol.live_messages import (
     RobotSelection,
 )
 from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
-from cramph.data_types import LifeCycleValues, ObservationStateValues
+from cramph.data_types import LifeCycleValue, ObservationStateValue
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from krrood.entity_query_language.factories import a, variable
+from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.world_description.connections import Connection6DoF
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
+from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.datastructures.definitions import TorsoState
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from cramera.http.messages import HttpMethod
 
-from ..dataset.live_worlds import HeightChart
+from ..dataset.live_worlds import HeightChart, SmallPlan
+from ..dataset.worlds import RobotWorld
 from .conftest import dataset_body, live_request
 
 # %% plan
 
 
 def test_every_node_shows_its_own_native_status(publisher, small_plan):
-    small_plan.set(small_plan.root, LifeCycleValues.RUNNING)
+    small_plan.set(small_plan.root, LifeCycleValue.RUNNING)
     publisher.begin_plan(small_plan.executor)
     plan = publisher.current_plan()
     assert [node.status for node in plan.nodes] == [
@@ -57,7 +71,7 @@ def test_every_node_shows_its_own_native_status(publisher, small_plan):
 
 
 def test_a_parent_status_is_never_derived_from_its_children(publisher, small_plan):
-    small_plan.set(small_plan.action, LifeCycleValues.SUCCEEDED)
+    small_plan.set(small_plan.action, LifeCycleValue.SUCCEEDED)
     publisher.begin_plan(small_plan.executor)
     root = publisher.current_plan().nodes[0]
     assert root.status == PlanNodeStatus.CREATED
@@ -66,25 +80,25 @@ def test_a_parent_status_is_never_derived_from_its_children(publisher, small_pla
 @pytest.mark.parametrize(
     "action_life_cycle, action_status",
     [
-        (LifeCycleValues.NOT_STARTED, PlanNodeStatus.CREATED),
-        (LifeCycleValues.RUNNING, PlanNodeStatus.RUNNING),
-        (LifeCycleValues.PAUSED, PlanNodeStatus.PAUSE),
-        (LifeCycleValues.FAILED, PlanNodeStatus.FAILED),
-        (LifeCycleValues.INTERRUPTED, PlanNodeStatus.INTERRUPTED),
+        (LifeCycleValue.NOT_STARTED, PlanNodeStatus.CREATED),
+        (LifeCycleValue.RUNNING, PlanNodeStatus.RUNNING),
+        (LifeCycleValue.PAUSED, PlanNodeStatus.PAUSE),
+        (LifeCycleValue.FAILED, PlanNodeStatus.FAILED),
+        (LifeCycleValue.INTERRUPTED, PlanNodeStatus.INTERRUPTED),
     ],
 )
 def test_an_action_shows_its_own_status_not_its_motions(
     publisher, small_plan, action_life_cycle, action_status
 ):
     small_plan.set(small_plan.action, action_life_cycle)
-    small_plan.set(small_plan.motion, LifeCycleValues.SUCCEEDED)
+    small_plan.set(small_plan.motion, LifeCycleValue.SUCCEEDED)
     publisher.begin_plan(small_plan.executor)
     _, action, motion = publisher.current_plan().nodes
     assert (action.status, motion.status) == (action_status, PlanNodeStatus.SUCCEEDED)
 
 
 def test_a_running_motion_alone_names_no_running_action(publisher, small_plan):
-    small_plan.set(small_plan.motion, LifeCycleValues.RUNNING)
+    small_plan.set(small_plan.motion, LifeCycleValue.RUNNING)
     publisher.begin_plan(small_plan.executor)
     assert publisher.plan.running_action() is None
 
@@ -99,9 +113,10 @@ def reaching_the_milk(kitchen) -> CartesianPose:
     :return: A motion moving the milk to a pose above the table.
     """
     return CartesianPose(
-        root_link=kitchen.root,
-        tip_link=kitchen.milk,
-        goal_pose=Pose.from_xyz_rpy(1.0, 0.0, 0.9, reference_frame=kitchen.root),
+        kinematic_chain=KinematicChain(root=kitchen.root, tip=kitchen.milk),
+        goal_pose=Pose3Dimensional.from_xyz_rpy(
+            x=1.0, y=0.0, z=0.9, reference_frame=kitchen.root
+        ),
     )
 
 
@@ -124,9 +139,35 @@ def test_a_node_renders_every_parameter_it_is_described_by(publisher, small_plan
 def test_a_motion_renders_the_fields_its_class_adds(publisher, kitchen):
     keys = set(publisher.model.object_keys())
     parameters = DesignatorSummary(reaching_the_milk(kitchen)).parameters(keys)
-    assert parameters["tip_link"] == str(kitchen.milk.id)
-    assert parameters["root_link"] == str(kitchen.root.name)
+    assert parameters["kinematic_chain"] == (
+        f"root {kitchen.root.name}, tip {kitchen.milk.id}"
+    )
     assert parameters["goal_pose"] == "1.000, 0.000, 0.900"
+
+
+def test_a_goal_set_only_when_its_node_starts_is_named_so():
+    robot_world = RobotWorld.build()
+    world = robot_world.world
+    cup = Body(name=PrefixedName(name="cup"))
+    with world.modify_world():
+        world.add_connection(
+            connection=Connection6DoF.create_with_dofs(
+                world=world, parent=world.root, child=cup
+            )
+        )
+        world.add_semantic_annotation(semantic_annotation=PlannedGraspable(root=cup))
+    place = PlaceAction(
+        graspable=PlannedGraspable.of(cup),
+        arm=robot_world.robot.left_arm,
+        goal_pose=Pose3Dimensional.from_xyz_rpy(
+            x=0.6, y=0.2, z=0.8, reference_frame=world.root
+        ),
+    )
+    # the place measures how the cup is held when it starts, and only then sets the
+    # pose it carries the cup to
+    carry = SmallPlan.prepare(place, TaskContext(world, robot_world.robot)).motion
+    assert isinstance(carry, CartesianPose)
+    assert DesignatorSummary(carry).parameters(set())["goal_pose"] == POSE_SET_ON_START
 
 
 def test_a_node_is_found_by_its_identity(publisher, small_plan):
@@ -144,7 +185,7 @@ def test_no_plan_has_no_nodes(publisher):
 
 
 def test_the_running_action_names_the_step(publisher, small_plan):
-    small_plan.set(small_plan.action, LifeCycleValues.RUNNING)
+    small_plan.set(small_plan.action, LifeCycleValue.RUNNING)
     publisher.begin_plan(small_plan.executor)
     assert publisher.plan.running_action() == type(small_plan.action).__name__
 
@@ -173,7 +214,7 @@ def test_a_plan_begun_again_is_published_with_its_first_identities(
 
 
 def test_a_robot_cannot_be_selected_while_the_plan_runs(publisher, small_plan):
-    small_plan.set(small_plan.root, LifeCycleValues.RUNNING)
+    small_plan.set(small_plan.root, LifeCycleValue.RUNNING)
     publisher.begin_plan(small_plan.executor)
     with pytest.raises(RobotSelectionBusy):
         publisher.select_robot(RobotSelection(identifier="any"))
@@ -221,7 +262,7 @@ def test_an_attached_constraint_is_observed_on_the_next_tick(
     chart = HeightChart.build(kitchen.world, kitchen.milk)
     tick(publisher, chart)
     constraint = publisher.refresh_plan().nodes[0].constraints[0]
-    assert constraint.observation == ObservationStateValues.TRUE.name
+    assert constraint.observation == ObservationStateValue.TRUE.name
 
 
 def test_a_constraint_waits_for_the_next_motion(publisher, kitchen, small_plan):
@@ -237,7 +278,7 @@ def test_a_constraint_waits_for_the_next_motion(publisher, kitchen, small_plan):
     publisher.observe_node_started(small_plan.motion)
     tick(publisher, chart)
     observed = publisher.refresh_plan().nodes[0].constraints[0]
-    assert observed.observation == ObservationStateValues.TRUE.name
+    assert observed.observation == ObservationStateValue.TRUE.name
 
 
 def test_a_constraint_sees_the_world_change(publisher, kitchen, small_plan):
@@ -250,11 +291,11 @@ def test_a_constraint_sees_the_world_change(publisher, kitchen, small_plan):
     chart = HeightChart.build(kitchen.world, kitchen.milk)
     tick(publisher, chart)
     kitchen.milk_connection.origin = type(kitchen.milk_connection.origin).from_xyz_rpy(
-        1.0, 0.1, 0.1, reference_frame=kitchen.root
+        x=1.0, y=0.1, z=0.1, reference_frame=kitchen.root
     )
     tick(publisher, chart)
     observed = publisher.refresh_plan().nodes[0].constraints[0]
-    assert observed.observation == ObservationStateValues.FALSE.name
+    assert observed.observation == ObservationStateValue.FALSE.name
 
 
 def test_a_constraint_reaches_a_node_of_a_later_plan(publisher, kitchen, robot_plans):
@@ -297,7 +338,7 @@ def test_every_monitor_type_is_built_and_observed(
     tick(publisher, HeightChart.build(kitchen.world, kitchen.milk))
     constraint = publisher.refresh_plan().nodes[1].constraints[0]
     assert constraint.monitor == monitor_type
-    assert constraint.observation in ObservationStateValues.__members__
+    assert constraint.observation in ObservationStateValue.__members__
 
 
 @pytest.mark.parametrize(
@@ -370,7 +411,9 @@ def test_a_constraint_posted_by_the_plan_view_reaches_its_node(
 
 def test_a_sub_action_left_to_be_found_is_named_by_what_it_matches():
     pick_up = a(MoveAndPickUpAction)(
-        navigate=a(NavigateAction)(target_location=variable(Pose, domain=[])),
+        navigate=a(NavigateAction)(
+            planar_goal_pose=variable(Pose2Dimensional, domain=[])
+        ),
         pick_up=a(PickUpAction)(),
     )
     assert DesignatorSummary.render(pick_up, set()) == (
@@ -380,4 +423,7 @@ def test_a_sub_action_left_to_be_found_is_named_by_what_it_matches():
 
 
 def test_a_value_left_open_is_named_by_its_type():
-    assert DesignatorSummary.render(variable(Pose, domain=[]), set()) == "any Pose"
+    assert (
+        DesignatorSummary.render(variable(Pose3Dimensional, domain=[]), set())
+        == "any Pose3Dimensional"
+    )

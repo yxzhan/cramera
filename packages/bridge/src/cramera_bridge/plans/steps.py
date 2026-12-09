@@ -34,8 +34,9 @@ from cramera_protocol.plan_builder import (
     PlanStep,
 )
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
-from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
-from krrood_spatial_math.spatial_types import Pose
+from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.world_description.world_entity import (
     Body,
     SemanticAnnotation,
@@ -106,7 +107,7 @@ class StepArguments:
                 arguments[name] = converted[
                     configured[GripperConfigurationPart.GRIPPER]
                 ].default_configuration(
-                    converted[configured[GripperConfigurationPart.MOTION]]
+                    state_type=converted[configured[GripperConfigurationPart.MOTION]]
                 )
         for constraint in self.step.constraints:
             if constraint.switch is not None and self.is_switch(constraint.switch):
@@ -123,7 +124,7 @@ class StepArguments:
 
     def body(
         self, offered: ActionField, value: str
-    ) -> Body | HasGraspCandidates | GraspCandidate:
+    ) -> Body | IsGraspable | GraspCandidate:
         """
         :param offered: A field taking an object of the plan.
         :param value: An object's identity.
@@ -134,7 +135,7 @@ class StepArguments:
         field_type = self.action.field_types[offered.name]
         if field_type is GraspCandidate:
             return self.grasp(value, PlannedGraspable.of(body))
-        if field_type is HasGraspCandidates:
+        if field_type is IsGraspable:
             return PlannedGraspable.of(body)
         return body
 
@@ -147,7 +148,7 @@ class StepArguments:
         """
         annotation_class = self.action.field_types[offered.name]
         for candidate in self.context.world.get_semantic_annotations_by_type(
-            annotation_class
+            semantic_annotation_type=annotation_class
         ):
             if str(candidate.name) == value:
                 return candidate
@@ -165,20 +166,30 @@ class StepArguments:
             return RobotArms(self.context.robot).value(arms, field_type)
         return ENUM_NAMES.member(field_type, value)
 
-    def pose(self, offered: ActionField, value: Any) -> Pose:
+    def pose(
+        self, offered: ActionField, value: Any
+    ) -> Pose3Dimensional | Pose2Dimensional:
         """
         :param offered: A pose field.
         :param value: A pose, or a destination when the field accepts a surface.
-        :return: The pose, or the best rated spot of the surface now.
+        :return: The pose, or the best rated spot of the surface now; on the floor
+            when the field takes a pose on the floor.
         """
         if not offered.accepts_surface:
-            return self.native(PlannedPose.from_json(value))
-        destination = Destination.from_json(value)
-        if destination.placement is PlacementMode.POSE:
-            return self.native(destination.pose)
-        return self.surface(destination).first()
+            pose = self.native(PlannedPose.from_json(value))
+        else:
+            destination = Destination.from_json(value)
+            if destination.placement is PlacementMode.POSE:
+                pose = self.native(destination.pose)
+            else:
+                pose = self.surface(destination).first()
+        if self.action.field_types[offered.name] is Pose2Dimensional:
+            return Pose2Dimensional.from_pose(pose=pose)
+        return pose
 
-    def poses(self, offered: ActionField, value: Any) -> Pose | Iterable[Pose]:
+    def poses(
+        self, offered: ActionField, value: Any
+    ) -> Pose3Dimensional | Iterable[Pose3Dimensional]:
         """
         :param offered: A field taking a pose or poses to try.
         :param value: A destination.
@@ -220,7 +231,7 @@ class StepArguments:
                 return self.step.values.get(offered.name)
         return None
 
-    def grasp(self, identifier: str, graspable: HasGraspCandidates) -> GraspCandidate:
+    def grasp(self, identifier: str, graspable: IsGraspable) -> GraspCandidate:
         """
         :param identifier: The object's identity.
         :param graspable: Its annotation.
@@ -229,19 +240,30 @@ class StepArguments:
         :raises ObjectNotGraspable: When the object offers no grasp.
         """
         closest = GraspsByCloseness(
-            graspable, self.context.robot.root.global_pose, number_of_grasps=1
+            graspable=graspable,
+            standing_position=Pose2Dimensional.from_pose(
+                pose=self.context.robot.root.global_pose
+            ),
+            number_of_grasps=1,
         )()
         if not closest:
             raise ObjectNotGraspable(identifier)
         return closest[0]
 
-    def native(self, planned: PlannedPose) -> Pose:
+    def native(self, planned: PlannedPose) -> Pose3Dimensional:
         """
         :param planned: A pose of the plan, in world coordinates.
         :return: The native pose in the world's root frame.
         """
-        return Pose.from_xyz_quaternion(
-            *planned.to_json(), reference_frame=self.context.world.root
+        return Pose3Dimensional.from_xyz_quaternion(
+            pos_x=planned.x,
+            pos_y=planned.y,
+            pos_z=planned.z,
+            quat_x=planned.qx,
+            quat_y=planned.qy,
+            quat_z=planned.qz,
+            quat_w=planned.qw,
+            reference_frame=self.context.world.root,
         )
 
 

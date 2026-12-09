@@ -13,7 +13,7 @@ from uuid import UUID
 
 from cramera_bridge.robots import RobotRoster
 from semantic_digital_twin.semantic_annotations.mixins import (
-    HasGraspCandidates,
+    IsGraspable,
     HasMovableJoint,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
@@ -27,7 +27,7 @@ from semantic_digital_twin.world_description.world_entity import Body
 if TYPE_CHECKING:
     from semantic_digital_twin.world import World
 
-MANIPULABLE_KINDS = (HasGraspCandidates,)
+MANIPULABLE_KINDS = (IsGraspable,)
 """
 The semantic annotations of things a robot takes hold of: food, tableware, tools and
 whatever else offers grasps.
@@ -126,7 +126,9 @@ class WorldObjects:
         present = [body for body in self.world.bodies if body.id in roots]
         published = {body.id for body in present}
         for root in present:
-            for entity in self.world.get_kinematic_structure_entities_of_branch(root):
+            for entity in self.world.get_kinematic_structure_entities_of_branch(
+                root=root
+            ):
                 if (
                     isinstance(entity, Body)
                     and entity.id not in robot_bodies

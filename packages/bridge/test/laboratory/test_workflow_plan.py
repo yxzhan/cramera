@@ -9,62 +9,74 @@ import math
 import numpy as np
 import pytest
 
-from coraplex.datastructures.enums import MovementType
-from coraplex.plans.plan_node import MotionNode
+from coraplex.robot_plans.actions.base import Action
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from coraplex.robot_plans.actions.core.placing import PlaceAction
-from coraplex.robot_plans.motions.gripper import (
-    MoveGripperMotion,
-    MoveToolCenterPointMotion,
-)
 from cramera_bridge.exceptions import TaskFailed
-from cramera_bridge.laboratory.grasping import (
-    HeldToolGripperMotion,
-    PadContactMotion,
-)
-from giskardpy.motion_statechart.tasks.cartesian_tasks import HoldPose
-from cramera_bridge.laboratory.mobility import (
-    DriveAction,
-    DriveControlNode,
-    MechanismMotion,
-)
+from cramera_bridge.laboratory.grasping import PadContactClosing, VesselReachAction
+from cramera_bridge.laboratory.mobility import DriveAction, MechanismAction
 from cramera_bridge.laboratory.workflow import LaboratoryWorkflowDemo, Station
+from cramph.composites import Parallel
+from giskardpy.motion_statechart.graph_node import Task
+from giskardpy.motion_statechart.tasks.cartesian_tasks import (
+    CartesianPose,
+    CartesianPosition,
+    HoldPose,
+)
+from giskardpy.motion_statechart.tasks.gripper import MoveFingers
+
+from .expanded_plans import expanded_plan
 
 
 @pytest.fixture(scope="module")
 def workflow_plan(laboratory_bundle):
     """
-    :return: The workflow and its expanded native plan at the authored start state.
+    :return: The workflow, its context and its expanded native plan at the authored
+        start state.
     """
     demo = LaboratoryWorkflowDemo.at_the_bench(laboratory_bundle)
-    context = demo.build_context(demo.build_world())
-    plan = demo.build_plan(context)
-    plan.root.notify()
+    context, plan = expanded_plan(demo)
     return demo, context, plan
 
 
-def leaves(node):
+def of_type(node, node_type):
     """
     :param node: A plan node.
-    :return: The node's leaves in execution order.
+    :param node_type: A node class.
+    :return: The nodes of that class below the node, in execution order.
     """
-    if not node.children:
-        yield node
-    for child in node.children:
-        yield from leaves(child)
+    return [each for each in node.descendants if isinstance(each, node_type)]
 
 
-def tool_motions(node):
+def holds_base(node, base):
     """
     :param node: A plan node.
-    :return: The tool motions below the node, in execution order.
+    :param base: The robot's base.
+    :return: Whether the node holds the base where it stands.
     """
-    return [
-        leaf.designator
-        for leaf in leaves(node)
-        if isinstance(leaf, MotionNode)
-        and isinstance(leaf.designator, MoveToolCenterPointMotion)
-    ]
+    return isinstance(node, HoldPose) and node.kinematic_chain.tip is base
+
+
+def holds_base_throughout(node, base):
+    """
+    :param node: A plan node.
+    :param base: The robot's base.
+    :return: Whether the node holds the base for as long as it runs: it holds the base
+        itself, or it runs its nodes at once and one of them holds the base throughout.
+    """
+    return holds_base(node, base) or (
+        isinstance(node, Parallel)
+        and any(holds_base_throughout(child, base) for child in node.children)
+    )
+
+
+def tool_goals(node):
+    """
+    :param node: A plan node.
+    :return: The tool goals below the node keeping the tool's orientation, in
+        execution order.
+    """
+    return of_type(node, CartesianPose)
 
 
 def expected_placements(demo, context):
@@ -91,17 +103,17 @@ def expected_placements(demo, context):
 def test_every_vessel_is_set_down_where_the_workflow_takes_it(workflow_plan):
     demo, context, plan = workflow_plan
     world = context.world
-    placings = plan.get_nodes_by_designator_type(PlaceAction)
+    placings = of_type(plan, PlaceAction)
     expected = expected_placements(demo, context)
-    assert [node.designator.object_designator.root.name.name for node in placings] == [
+    assert [placing.graspable.root.name.name for placing in placings] == [
         key for key, _, _ in expected
     ]
-    for node, (_, target, _) in zip(placings, expected):
+    for placing, (_, target, _) in zip(placings, expected):
         np.testing.assert_allclose(
             world.transform(
-                node.designator.target_location.homogeneous_matrix, world.root
+                spatial_object=placing.goal_pose, target_frame=world.root
             ).to_np(),
-            world.transform(target.homogeneous_matrix, world.root).to_np(),
+            world.transform(spatial_object=target, target_frame=world.root).to_np(),
             atol=1e-12,
         )
 
@@ -129,13 +141,9 @@ def test_the_centrifuge_is_loaded_with_opposite_pairs(workflow_plan):
 def test_every_vessel_set_down_was_picked_up_by_the_pickup_before(workflow_plan):
     _, _, plan = workflow_plan
     picked = [
-        node.designator.grasp.graspable.root
-        for node in plan.get_nodes_by_designator_type(PickUpAction)
+        pickup.grasp_candidate.graspable.root for pickup in of_type(plan, PickUpAction)
     ]
-    placed = [
-        node.designator.object_designator.root
-        for node in plan.get_nodes_by_designator_type(PlaceAction)
-    ]
+    placed = [placing.graspable.root for placing in of_type(plan, PlaceAction)]
     assert picked == placed
 
 
@@ -147,12 +155,14 @@ def test_each_grasp_approaches_the_way_its_target_opens(workflow_plan):
         Station.CENTRIFUGE: demo.loading_tilt,
         Station.REFRIGERATOR: math.pi / 2,
     }
-    pickups = plan.get_nodes_by_designator_type(PickUpAction)
+    pickups = of_type(plan, PickUpAction)
     for pickup, (_, _, station) in zip(
         pickups, expected_placements(demo, context), strict=True
     ):
-        approach = tool_motions(pickup)[0].target
-        rotation = world.transform(approach.homogeneous_matrix, world.root).to_np()
+        approach = tool_goals(pickup)[0].goal_pose
+        rotation = world.transform(
+            spatial_object=approach, target_frame=world.root
+        ).to_np()
         axis = rotation[:3, 0]
         assert np.arccos(np.clip(-axis[2], -1.0, 1.0)) == pytest.approx(
             tilt[station], abs=1e-6
@@ -162,85 +172,106 @@ def test_each_grasp_approaches_the_way_its_target_opens(workflow_plan):
 
 def test_a_vessel_going_into_an_instrument_is_lifted_upright(workflow_plan):
     demo, context, plan = workflow_plan
-    pickups = plan.get_nodes_by_designator_type(PickUpAction)
+    pickups = of_type(plan, PickUpAction)
     for pickup, (_, _, station) in zip(
         pickups, expected_placements(demo, context), strict=True
     ):
+        lift = pickup.children[-1]
         if station is Station.RACK:
-            continue
-        assert tool_motions(pickup)[-1].movement_type is MovementType.CARTESIAN
+            assert isinstance(lift.children[0], CartesianPosition)
+        else:
+            assert isinstance(lift, CartesianPose)
 
 
 def test_a_vessel_going_into_an_instrument_is_taken_with_both_pads_clear(
     workflow_plan,
 ):
     demo, context, plan = workflow_plan
-    pickups = plan.get_nodes_by_designator_type(PickUpAction)
+    pickups = of_type(plan, PickUpAction)
     for pickup, (_, _, station) in zip(
         pickups, expected_placements(demo, context), strict=True
     ):
         if station is Station.RACK:
             continue
-        pre_approach, approach = tool_motions(pickup)[:2]
-        assert approach.resolved_position_threshold() < demo.pad_clearance
-        assert pre_approach.resolved_position_threshold() >= demo.position_tolerance
+        [reach] = of_type(pickup, VesselReachAction)
+        pre_approach, approach = tool_goals(reach)
+        assert approach.position_threshold < demo.pad_clearance
+        assert pre_approach.position_threshold >= demo.position_tolerance
 
 
 def test_the_fingers_close_on_a_vessel_with_the_tool_held(workflow_plan):
     _, context, plan = workflow_plan
     tool = context.robot.left_arm.end_effector.tool_frame
-    closings = plan.get_nodes_by_designator_type(PadContactMotion)
+    closings = of_type(plan, PadContactClosing)
     assert closings
     for closing in closings:
-        chart = closing.designator.motion_chart
+        assert isinstance(closing.parent_node, Parallel)
         assert any(
-            isinstance(node, HoldPose) and node.tip_link is tool for node in chart.nodes
+            isinstance(node, CartesianPose) and node.kinematic_chain.tip is tool
+            for node in closing.parent_node.children
         )
 
 
 def test_the_fingers_let_go_of_a_vessel_with_the_tool_held(workflow_plan):
-    _, _, plan = workflow_plan
-    for placing in plan.get_nodes_by_designator_type(PlaceAction):
-        openings = [
-            leaf.designator
-            for leaf in leaves(placing)
-            if isinstance(leaf, MotionNode)
-            and isinstance(leaf.designator, MoveGripperMotion)
-        ]
+    _, context, plan = workflow_plan
+    tool = context.robot.left_arm.end_effector.tool_frame
+    for placing in of_type(plan, PlaceAction):
+        openings = of_type(placing, MoveFingers)
         assert openings
-        assert all(isinstance(opening, HeldToolGripperMotion) for opening in openings)
+        for opening in openings:
+            assert any(
+                isinstance(node, CartesianPose) and node.kinematic_chain.tip is tool
+                for node in opening.parent_node.children
+            )
 
 
-def test_every_drive_ends_at_a_stand_and_locks_the_drive_again(workflow_plan):
+def test_every_drive_ends_at_a_stand_and_every_other_motion_holds_the_base(
+    workflow_plan,
+):
     demo, context, plan = workflow_plan
     stands = {
         stand.pose(context.world).to_np().tobytes() for stand in demo.stands(context)
     }
-    drives = plan.get_nodes_by_designator_type(DriveAction)
+    drives = of_type(plan, DriveAction)
     assert drives
     for drive in drives:
-        assert drive.designator.target.to_np().tobytes() in stands
-    switches = [
-        leaf.controlled
-        for leaf in leaves(plan.root)
-        if isinstance(leaf, DriveControlNode)
+        assert drive.target.to_np().tobytes() in stands
+    base = context.robot.root
+    motions = [
+        motion
+        for motion in of_type(plan, Task)
+        if not holds_base(motion, base)
+        and not any(isinstance(ancestor, DriveAction) for ancestor in motion.path)
     ]
-    assert switches == [True, False] * len(drives)
+    assert motions
+    unheld = [
+        (type(Action.enclosing_action_of(node=motion)).__name__, type(motion).__name__)
+        for motion in motions
+        if not any(holds_base_throughout(ancestor, base) for ancestor in motion.path)
+    ]
+    assert unheld == []
 
 
 def test_the_door_and_the_lid_are_opened_and_closed_again(workflow_plan):
     demo, context, plan = workflow_plan
     bench = demo.laboratory.bench
-    door = context.world.get_connection_by_name(bench.refrigerator.door_joint)
-    lid = context.world.get_connection_by_name(bench.centrifuge.lid_joint)
+    door = context.world.get_connection_by_name(name=bench.refrigerator.door_joint)
+    lid = context.world.get_connection_by_name(name=bench.centrifuge.lid_joint)
     positions = {door: [], lid: []}
-    for node in plan.get_nodes_by_designator_type(MechanismMotion):
-        positions[node.designator.joint].append(node.designator.position)
+    for mechanism in of_type(plan, MechanismAction):
+        positions[mechanism.joint].append(mechanism.position)
     assert positions[door] == [demo.door_open, 0.0]
     assert positions[lid] == [demo.lid_pulled, demo.lid_pushed, demo.lid_pulled, 0.0]
 
 
-def test_an_unexecuted_plan_is_not_accepted(workflow_plan):
-    demo, context, _ = workflow_plan
+def test_an_unexecuted_plan_is_not_accepted(laboratory_bundle):
+    demo = LaboratoryWorkflowDemo.at_the_bench(laboratory_bundle)
+    context = demo.build_context(demo.build_world())
+    demo.build_plan(context)
     with pytest.raises(TaskFailed):
         demo.require_success(context)
+
+
+def test_every_action_of_the_plan_is_checked(workflow_plan):
+    demo, _, plan = workflow_plan
+    assert len(demo.action_statuses()) == len(of_type(plan, Action))

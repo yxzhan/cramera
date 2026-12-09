@@ -14,7 +14,6 @@ from cramera_bridge.demos.garmi_apartment import (
     TASK,
     GarmiApartmentEnvironment,
     SceneBody,
-    ScenePose,
     demo,
 )
 from cramera_bridge.documents import DocumentFile
@@ -24,6 +23,7 @@ from cramera_protocol.bundle.files import BundleFile
 from cramera_protocol.bundle.scene import SceneDescription
 from cramera_protocol.query_steps import QuerySteps, StepPhase
 from coraplex.robot_plans.actions.composite.transporting import TransportAction
+from semantic_digital_twin.reasoning.predicates import SupportedBy
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
     Drawer,
@@ -36,9 +36,9 @@ packages = pytest.importorskip("ament_index_python.packages")
 if APARTMENT_PACKAGE not in packages.get_packages_with_prefixes():
     pytest.skip(f"{APARTMENT_PACKAGE} is not built", allow_module_level=True)
 
-POSITION_TOLERANCE = 1e-6
+RESTING_TOLERANCE = 0.001
 """
-How far, in metres, an object may stand from where the scene puts it.
+How far, in metres, an object resting on a surface may stand above it or sink into it.
 """
 
 # %% fixtures
@@ -72,27 +72,45 @@ def apartment() -> World:
 
 
 def test_the_bowl_stands_on_the_counter_and_the_spoon_lies_in_its_drawer(apartment):
-    bowl = apartment.get_body_by_name(SceneBody.BOWL)
-    spoon = apartment.get_body_by_name(SceneBody.SPOON)
-    start = ScenePose.BOWL_START.value
-    position = bowl.global_pose.to_np()[:3, 3]
-    assert list(position) == pytest.approx(
-        [start.x, start.y, start.z], abs=POSITION_TOLERANCE
-    )
+    bowl = apartment.get_body_by_name(name=SceneBody.BOWL)
+    spoon = apartment.get_body_by_name(name=SceneBody.SPOON)
+    assert SupportedBy(
+        supported=bowl,
+        supporting=apartment.get_body_by_name(name=SceneBody.COUNTER),
+        contact_tolerance=RESTING_TOLERANCE,
+        maximum_intersection_height=RESTING_TOLERANCE,
+    )()
     assert spoon.parent_connection.parent.name.name == SceneBody.SPOON_DRAWER
-    assert apartment.get_semantic_annotations_by_type(Bowl)
-    assert apartment.get_semantic_annotations_by_type(Spoon)
+    assert apartment.get_semantic_annotations_by_type(semantic_annotation_type=Bowl)
+    assert apartment.get_semantic_annotations_by_type(semantic_annotation_type=Spoon)
+
+
+def test_both_targets_lie_on_the_table():
+    # The objects are moved to their targets, so the test builds a world of its own.
+    world = GarmiApartmentEnvironment().create_world()
+    table = world.get_body_by_name(name=SceneBody.TABLE)
+    for name, target in demo().targets.items():
+        body = world.get_body_by_name(name=name)
+        body.parent_connection.origin = target.pose(
+            reference_frame=table
+        ).to_coordinate_change()
+        assert SupportedBy(
+            supported=body,
+            supporting=table,
+            contact_tolerance=RESTING_TOLERANCE,
+            maximum_intersection_height=RESTING_TOLERANCE,
+        )(), name
 
 
 def test_the_furniture_is_annotated(apartment):
-    assert apartment.get_semantic_annotations_by_type(Drawer)
+    assert apartment.get_semantic_annotations_by_type(semantic_annotation_type=Drawer)
 
 
 def test_the_apartment_can_be_added_to_another_world():
     world = World.create_with_root_body()
     GarmiApartmentEnvironment().populate(world)
-    assert world.get_body_by_name(SceneBody.SPOON_DRAWER) is not None
-    assert world.get_semantic_annotations_by_type(Bowl)
+    assert world.get_body_by_name(name=SceneBody.SPOON_DRAWER) is not None
+    assert world.get_semantic_annotations_by_type(semantic_annotation_type=Bowl)
 
 
 def test_objects_far_from_the_table_fail_the_task():

@@ -56,7 +56,7 @@ def world(annotated_bundle):
 
 
 def test_the_environment_hangs_rigidly_from_the_root(world):
-    environment_root = world.get_body_by_name("World")
+    environment_root = world.get_body_by_name(name="World")
     assert isinstance(environment_root.parent_connection, FixedConnection)
     assert environment_root.parent_connection.parent is world.root
 
@@ -80,7 +80,7 @@ def test_joints_start_at_the_first_recorded_values(world, annotated_bundle, scen
 
 def test_objects_are_free_bodies_at_their_spawn_pose(world, scene):
     [description] = scene.objects
-    body = world.get_body_by_name(description.identifier)
+    body = world.get_body_by_name(name=description.identifier)
     assert isinstance(body.parent_connection, Connection6DoF)
     assert NumericPose.of_entity(world, body).published(4) == type(description.spawn)(
         *(round(value, 4) for value in description.spawn.to_json())
@@ -92,7 +92,9 @@ def test_every_prim_annotates_the_body_of_its_link(world, annotated_bundle):
     prims = BundleContents.of_directory(annotated_bundle).semantics.prims
     annotations = {
         annotation.prim_path: annotation
-        for annotation in world.get_semantic_annotations_by_type(UsdPrimAnnotation)
+        for annotation in world.get_semantic_annotations_by_type(
+            semantic_annotation_type=UsdPrimAnnotation
+        )
     }
     assert annotations.keys() == prims.keys()
     for path, entry in prims.items():
@@ -110,7 +112,7 @@ def test_an_authored_class_adds_its_annotation(world, annotated_bundle):
         if entry.semantic_attributes.get(SemanticAttributeName.CLASS)
         == AuthoredClass.LAB_REFRIGERATOR
     ]
-    [fridge] = world.get_semantic_annotations_by_type(Fridge)
+    [fridge] = world.get_semantic_annotations_by_type(semantic_annotation_type=Fridge)
     assert fridge.root.name.name == fridge_link
 
 
@@ -135,7 +137,11 @@ def test_a_bundle_is_found_by_name_in_the_catalog(annotated_bundle):
 
 def test_the_summary_counts_joints_and_annotations(world):
     text = WorldSummary(world).text()
-    prims = len(world.get_semantic_annotations_by_type(UsdPrimAnnotation))
+    prims = len(
+        world.get_semantic_annotations_by_type(
+            semantic_annotation_type=UsdPrimAnnotation
+        )
+    )
     assert f"Movable joints: {WorldSummary(world).movable_joint_count()}" in text
     assert f"Prim annotations: {prims}" in text
 
@@ -155,7 +161,7 @@ def tote():
 
 
 def test_an_object_with_a_urdf_is_a_free_body_at_its_spawn_pose(shelf_world, tote):
-    body = shelf_world.get_body_by_name(tote.identifier)
+    body = shelf_world.get_body_by_name(name=tote.identifier)
     assert isinstance(body.parent_connection, Connection6DoF)
     assert body.parent_connection.parent is shelf_world.root
     assert NumericPose.of_entity(shelf_world, body).published(4) == type(tote.spawn)(
@@ -169,7 +175,7 @@ def test_an_object_with_a_urdf_collides_with_its_boxes(shelf_world, tote):
         tuple(float(value) for value in box.get("size").split())
         for box in urdf.iterfind("link/collision/geometry/box")
     )
-    body = shelf_world.get_body_by_name(tote.identifier)
+    body = shelf_world.get_body_by_name(name=tote.identifier)
     assert numpy.array(
         sorted(
             (shape.scale.x, shape.scale.y, shape.scale.z)
@@ -184,10 +190,10 @@ def test_the_prims_an_object_carries_annotate_its_body(shelf_world, tote):
     annotations = {
         annotation.prim_path: annotation
         for annotation in shelf_world.get_semantic_annotations_by_type(
-            UsdPrimAnnotation
+            semantic_annotation_type=UsdPrimAnnotation
         )
     }
-    body = shelf_world.get_body_by_name(tote.identifier)
+    body = shelf_world.get_body_by_name(name=tote.identifier)
     assert carried and all(annotations[path].root is body for path in carried)
 
 
@@ -215,7 +221,7 @@ def test_an_object_urdf_finds_its_meshes_wherever_the_process_runs(
     world = BundleEnvironment(directory=bundle).create_world()
     [mesh] = [
         shape
-        for shape in world.get_body_by_name(tote.identifier).visual.shapes
+        for shape in world.get_body_by_name(name=tote.identifier).visual.shapes
         if isinstance(shape, Mesh)
     ]
     assert mesh.filename == str(mesh_file)

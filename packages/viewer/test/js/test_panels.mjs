@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { DetailsPanel } from '../../src/cramera/web/panels/details-panel.js';
 import { DuplicatePanel, PanelHost, SidePanel } from '../../src/cramera/web/panels/panel-host.js';
 import { SceneChoice } from '../../src/cramera/web/panels/scene-choice.js';
-import { ScenePickerView } from '../../src/cramera/web/panels/scene-picker-view.js';
+import { OFFER_ALL_TEXT, ScenePickerView } from '../../src/cramera/web/panels/scene-picker-view.js';
 import { PlaybackClock } from '../../src/cramera/web/playback/playback-clock.js';
 import { EventMark, formatSeconds, LIVE_NOTE, LOST_NOTE, MarkKind, marksOf, SPEEDS, TimelineView, VIDEO_TEXT } from '../../src/cramera/web/playback/timeline-view.js';
-import { DetectedEventKind, IndexEntryKey, IndexKey, SceneKey, SegmentKey } from '../../src/cramera/web/protocol.js';
+import { DetectedEventKind, IndexEntryKey, IndexKey, RobotTaskKey, SceneKey, SegmentKey } from '../../src/cramera/web/protocol.js';
 import { FakeDocument } from './support/fake-document.mjs';
 
 const SEGMENTS = [
@@ -76,6 +76,77 @@ test('the scene picker offers the recorded combinations and reports the chosen b
   robot.value = 'tiago';
   robot.dispatch('change');
   assert.deepEqual(chosen, ['two']);
+});
+
+test('a picker offering only a robot task\'s bundles offers every bundle on request', () => {
+  const document = new FakeDocument();
+  const chosen = [];
+  const robotTask = (environment) => ({ [RobotTaskKey.ENVIRONMENT]: environment, [RobotTaskKey.ROBOT]: 'pr2', [RobotTaskKey.TASK]: 'pick' });
+  const index = {
+    [IndexKey.SCENES]: [
+      { [IndexEntryKey.NAME]: 'galley_pr2_pick', [IndexEntryKey.ROBOT]: 'pr2', [IndexEntryKey.ENVIRONMENT]: 'Galley', [IndexEntryKey.TASK]: 'pick', [IndexEntryKey.ROBOT_TASK]: robotTask('galley') },
+      { [IndexEntryKey.NAME]: 'loft_pr2_pick', [IndexEntryKey.ROBOT]: 'pr2', [IndexEntryKey.ENVIRONMENT]: 'Loft', [IndexEntryKey.TASK]: 'pick', [IndexEntryKey.ROBOT_TASK]: robotTask('loft') },
+      { [IndexEntryKey.NAME]: 'tiago_cell', [IndexEntryKey.ROBOT]: 'tiago', [IndexEntryKey.ENVIRONMENT]: 'Cell', [IndexEntryKey.TASK]: 'pour' },
+    ],
+  };
+  const root = document.createElement('nav');
+  const choice = new SceneChoice(index, null, { [RobotTaskKey.ROBOT]: 'pr2', [RobotTaskKey.TASK]: 'pick' });
+  new ScenePickerView(root, choice, (name) => chosen.push(name));
+  assert.equal(root.dataset.filtered, 'true');
+  assert.equal(root.children.length, 4);
+  assert.equal(root.children[0].children[1].disabled, true);
+  const environment = root.children[1].children[1];
+  assert.equal(environment.disabled, false);
+  environment.value = 'Galley';
+  environment.dispatch('change');
+  assert.deepEqual(chosen, ['galley_pr2_pick']);
+  const all = root.children[3];
+  assert.equal(all.textContent, OFFER_ALL_TEXT);
+  all.click();
+  assert.equal(root.dataset.filtered, 'false');
+  assert.equal(root.children.length, 3);
+  assert.equal(root.children[0].children[1].disabled, false);
+  assert.equal(choice.scene, 'galley_pr2_pick');
+});
+
+test('with nothing chosen yet, a picker of one label lets it be chosen', () => {
+  const document = new FakeDocument();
+  const chosen = [];
+  const choice = new SceneChoice({});
+  choice.update({}, [{ [IndexEntryKey.NAME]: 'open_the_oven-12', [IndexEntryKey.ROBOT]: 'pr2', [IndexEntryKey.ENVIRONMENT]: 'kitchen', [IndexEntryKey.TASK]: 'open the oven, run 12 (stored run)' }]);
+  const root = document.createElement('nav');
+  new ScenePickerView(root, choice, (name) => chosen.push(name));
+  assert.equal(root.hidden, false);
+  const robot = root.children[0].children[1];
+  assert.equal(robot.disabled, false);
+  assert.equal(root.children[1].children[1].disabled, true);
+  robot.value = 'pr2';
+  robot.dispatch('change');
+  assert.deepEqual(chosen, ['open_the_oven-12']);
+  assert.equal(root.children[0].children[1].disabled, true);
+});
+
+test('the scene picker shows the notes of the plugins that offer scenes below its pickers', () => {
+  const document = new FakeDocument();
+  const index = { [IndexKey.SCENES]: [{ [IndexEntryKey.NAME]: 'one', [IndexEntryKey.ROBOT]: 'pr2', [IndexEntryKey.ENVIRONMENT]: 'kitchen', [IndexEntryKey.TASK]: 'pick' }] };
+  const notes = ['The runs of sqlite:////gone.sqlite could not be listed: no such file'];
+  const root = document.createElement('nav');
+  const picker = new ScenePickerView(root, new SceneChoice(index), () => {}, () => notes);
+  assert.equal(root.children.length, 4);
+  assert.equal(root.children[3].className, 'picker-notes');
+  assert.equal(root.children[3].children[0].textContent, notes[0]);
+  notes.pop();
+  picker.render();
+  assert.equal(root.children.length, 3);
+});
+
+test('the scene picker says while the chosen scene loads', () => {
+  const root = new FakeDocument().createElement('nav');
+  const picker = new ScenePickerView(root, new SceneChoice({}), () => {});
+  picker.setBusy(true);
+  assert.equal(root.getAttribute('aria-busy'), 'true');
+  picker.setBusy(false);
+  assert.equal(root.getAttribute('aria-busy'), 'false');
 });
 
 // %% timeline

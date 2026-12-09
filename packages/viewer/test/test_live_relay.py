@@ -14,7 +14,11 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from cramera.application import ViewerApplication
-from cramera.exceptions import LivePublisherUnreachable, UnknownLiveRead
+from cramera.exceptions import (
+    LivePublisherBusy,
+    LivePublisherUnreachable,
+    UnknownLiveRead,
+)
 from cramera.http.messages import Header, HttpMethod, MediaType, Request, Response
 from cramera.http.origin import KEY_COOKIE, KEY_PARAMETER, OriginPolicy
 from cramera.http.routing import ExactRoute, Router
@@ -171,6 +175,7 @@ def test_the_relay_reads_what_the_page_reads_and_nothing_else():
         LiveRoute.PERCEPTION_IMAGE,
         LiveRoute.MARKERS,
         LiveRoute.MARKER_TOPICS,
+        LiveRoute.COLLISION_CHECKS,
     }
 
 
@@ -425,6 +430,7 @@ def test_no_publisher_on_this_machine_is_a_service_unavailable(
     relay = LiveRelay(port=closed_port)
     with pytest.raises(LivePublisherUnreachable) as unreachable:
         relay.answer(relayed(LiveRoute.INFO), "info")
+    assert not isinstance(unreachable.value, LivePublisherBusy)
     assert unreachable.value.status() is HTTPStatus.SERVICE_UNAVAILABLE
     answer = viewer(catalog, locations, relay).answer(relayed(LiveRoute.INFO))
     assert answer.status is HTTPStatus.SERVICE_UNAVAILABLE
@@ -433,14 +439,18 @@ def test_no_publisher_on_this_machine_is_a_service_unavailable(
     assert "cramera-live" in error
 
 
-def test_a_publisher_that_does_not_answer_in_time_is_unavailable():
+def test_a_publisher_that_does_not_answer_in_time_is_busy(catalog, locations):
     with socket.socket() as silent:
         # a listening socket that never accepts: the connection opens, no answer comes
         silent.bind((LIVE_HOST, 0))
         silent.listen()
         relay = LiveRelay(port=silent.getsockname()[1], timeout=0.2)
-        with pytest.raises(LivePublisherUnreachable):
+        with pytest.raises(LivePublisherBusy) as busy:
             relay.answer(relayed(LiveRoute.STATE), "state")
+        answer = viewer(catalog, locations, relay).answer(relayed(LiveRoute.INFO))
+    assert busy.value.status() is HTTPStatus.GATEWAY_TIMEOUT
+    assert answer.status is HTTPStatus.GATEWAY_TIMEOUT
+    assert "busy" in json.loads(answer.body)[ErrorKey.ERROR]
 
 
 class OtherService(BaseHTTPRequestHandler):

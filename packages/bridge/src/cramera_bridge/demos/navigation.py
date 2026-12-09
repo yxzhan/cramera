@@ -19,7 +19,10 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
     BodySpecification,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
+from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Scale
 
@@ -31,11 +34,6 @@ How far, in metres, the robot's base may end up from its target.
 TARGET_DISTANCE = 3.0
 """
 How far the target lies along the world's x axis, in metres.
-"""
-
-BARRIER_SIZE = (0.6, 0.8, 1.0)
-"""
-The barrier's extent along x, y and z, in metres.
 """
 
 # %% environment
@@ -74,19 +72,19 @@ class BarrierEnvironment(SceneEnvironment):
     How far the target lies along the world's x axis, in metres.
     """
 
-    barrier_size: Scale = field(default_factory=lambda: Scale(*BARRIER_SIZE))
+    barrier_size: Scale = field(default_factory=lambda: Scale(x=0.6, y=0.8, z=1.0))
     """
-    The box's size in metres.
+    The box's extent along x, y and z, in metres.
     """
 
     def populate(self, world: World) -> None:
         BodySpecification.box(
-            NavigationBody.BARRIER,
-            self.barrier_size,
-            parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(
-                self.distance / 2, 0, self.barrier_size.z / 2
+            name=NavigationBody.BARRIER,
+            scale=self.barrier_size,
+            parent_T_self=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=self.distance / 2, y=0, z=self.barrier_size.z / 2
             ),
-        ).spawn(world)
+        ).spawn(world=world)
 
 
 # %% demo
@@ -105,8 +103,10 @@ class NavigationDemo(RobotTaskDemo):
     """
 
     def build_plan(self, context: TaskContext) -> StatechartNode:
-        target = Pose.from_xyz_rpy(self.target_x, reference_frame=context.world.root)
-        return NavigateAction(target_location=target)
+        target = Pose2Dimensional.from_xy_yaw(
+            x=self.target_x, reference_frame=context.world.root
+        )
+        return NavigateAction(planar_goal_pose=target)
 
     def measure(self, context: TaskContext) -> AcceptanceMetrics:
         position = NumericPose.of_entity(context.world, context.robot.root).position

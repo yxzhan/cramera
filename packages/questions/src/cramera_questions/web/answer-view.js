@@ -5,6 +5,7 @@
  */
 
 import { AnswerColumn, QueryAnswerKey, QueryTranslationKey, ReplayWindowKey, VerbalizationKey } from '../../protocol.js';
+import { showBusy } from '../../core/busy.js';
 
 /**
  * The columns that describe a row rather than hold a value, shown first.
@@ -103,10 +104,29 @@ export class AnswerView {
    * @param {boolean} failed Whether it reports a failure.
    */
   message(text, failed = false) {
+    this.element.replaceChildren(this.#message(text, failed));
+  }
+
+  /**
+   * Say that the answer is on its way, with the waiting sign.
+   * @param {string} text What the panel waits for.
+   */
+  waiting(text) {
+    const message = this.#message(text, false);
+    showBusy(message, true);
+    this.element.replaceChildren(message);
+  }
+
+  /**
+   * @param {string} text What to say instead of an answer.
+   * @param {boolean} failed Whether it reports a failure.
+   * @returns {HTMLElement} The message.
+   */
+  #message(text, failed) {
     const message = this.element.ownerDocument.createElement('p');
     message.className = failed ? 'error' : 'empty';
     message.textContent = text;
-    this.element.replaceChildren(message);
+    return message;
   }
 
   /**

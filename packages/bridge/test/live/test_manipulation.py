@@ -95,7 +95,9 @@ def test_an_unknown_joint_is_refused(publisher):
 
 def test_annotated_surfaces_are_listed(kitchen):
     with kitchen.world.modify_world():
-        kitchen.world.add_semantic_annotation(Table(root=kitchen.table))
+        kitchen.world.add_semantic_annotation(
+            semantic_annotation=Table(root=kitchen.table)
+        )
     surfaces = WorldSurfaces(kitchen.world).surfaces().surfaces
     assert [surface.type_name for surface in surfaces] == [
         ANNOTATION_NAMES.identifier_of(Table)

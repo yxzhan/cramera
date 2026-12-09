@@ -46,6 +46,16 @@ A cabinet with one drawer and its handle, named as coraplex's apartment names th
 which CRAM's world reasoner finds a cabinet, a drawer and a handle.
 """
 
+CRATE_USD = DATASET / "usd" / "crate.usda"
+"""
+A USD stage of one cube without physics joints, which becomes one body.
+"""
+
+EMPTY_USD = DATASET / "usd" / "empty.usda"
+"""
+A USD stage whose one prim holds no shape.
+"""
+
 HINGED_CABINET_MJCF = DATASET / "mjcf" / "hinged_cabinet.xml"
 """
 A cabinet whose door and drawer joints sit away from the bodies they move, so their

@@ -15,6 +15,7 @@ import {
   VerbalizationKey,
   ViewerEvent,
 } from '../../protocol.js';
+import { showBusy } from '../../core/busy.js';
 import { AnswerView } from './answer-view.js';
 
 /**
@@ -34,6 +35,7 @@ export const Status = Object.freeze({
   LIVE: 'EQL ready',
   LOADING: 'loading…',
   UNAVAILABLE: 'EQL unavailable',
+  NO_SCENE: 'no scene',
 });
 
 // %% panel
@@ -121,7 +123,6 @@ export class QuestionsPanel {
     this.element.className = 'questions';
     this.status = document.createElement('span');
     this.status.className = 'knowledge-status';
-    this.status.textContent = Status.LOADING;
     const box = document.createElement('div');
     box.className = 'query-box';
     const bar = document.createElement('div');
@@ -169,6 +170,25 @@ export class QuestionsPanel {
     this.element.append(box, body);
     this.#showReading(null);
     this.#answer.message(Hint.ANSWER);
+    this.showLoading();
+  }
+
+  /**
+   * Say that the shown scene's questions are being read, until `showScene` shows them.
+   */
+  showLoading() {
+    this.status.textContent = Status.LOADING;
+    showBusy(this.status, true);
+  }
+
+  /**
+   * Say that no scene can be asked about, unless one was shown before: the viewer could
+   * not show the scene it loaded.
+   */
+  showSceneFailed() {
+    if (this.#scene) return;
+    this.status.textContent = Status.NO_SCENE;
+    showBusy(this.status, false);
   }
 
   /**
@@ -186,6 +206,7 @@ export class QuestionsPanel {
     this.#answer.message(Hint.ANSWER);
     const readOnly = source.client.readOnly;
     this.#setReadOnly(readOnly);
+    showBusy(this.status, false);
     const catalog = source.catalog;
     if (catalog[PresetCatalogKey.OK] === false) {
       this.#presets.replaceChildren();
@@ -205,7 +226,7 @@ export class QuestionsPanel {
    */
   async ask(text) {
     if (!this.#scene || !text.trim()) return;
-    this.#answer.message('Thinking…');
+    this.#answer.waiting('Thinking…');
     const match = await this.#client.question(this.#scene, text).catch((error) => ({ [QuestionMatchKey.OK]: false, [QuestionMatchKey.REPLY]: error.message }));
     const preset = match[QuestionMatchKey.PRESET];
     if (!match[QuestionMatchKey.MATCHED] || !preset) {
@@ -227,7 +248,7 @@ export class QuestionsPanel {
     this.#code.input.value = code;
     this.#scope.value = scope;
     this.#showReading(reading);
-    this.#answer.message('Answering…');
+    this.#answer.waiting('Answering…');
     const answer = await this.#client.query(this.#scene, code, scope).catch((error) => ({ [QueryAnswerKey.OK]: false, [QueryAnswerKey.ERROR]: error.message }));
     this.#showReading(answer[QueryAnswerKey.VERBALIZATION] ?? reading);
     this.#answer.show(answer);

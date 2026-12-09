@@ -1,6 +1,6 @@
 """
 The scene builder's routes: the catalog, scene templates, saved drafts, library files,
-point cloud uploads and their display samples.
+point cloud uploads and their display samples, and model uploads.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from cramera.scenes import SceneCatalog
 from cramera_protocol.scene_builder import (
     DraftList,
     DraftRecord,
+    ModelFormat,
+    ModelUploadParameter,
     PointCloudFormat,
     ScanFormat,
     SceneBuilderCatalog,
@@ -29,8 +31,10 @@ from cramera_scene_builder.exceptions import (
     ContentTooLarge,
     InvalidTemplateRequest,
     MalformedRequestBody,
+    UnsupportedModelFormat,
     UnsupportedPointCloudFormat,
 )
+from cramera_scene_builder.models import ModelStore
 from cramera_scene_builder.point_clouds import PointCloudFile
 from cramera_scene_builder.resources import ResourceIdentifier, ResourceLibrary
 from cramera_scene_builder.templates import SceneTemplate
@@ -101,6 +105,11 @@ class SceneBuilderRoutes:
     The uploaded point clouds.
     """
 
+    models: ModelStore
+    """
+    The uploaded models.
+    """
+
     limits: SceneBuilderLimits
     """
     The bounds drafts and uploads stay within.
@@ -133,6 +142,12 @@ class SceneBuilderRoutes:
                 HttpMethod.GET,
                 SceneBuilderRoute.POINT_CLOUD_SAMPLES,
                 self.answer_sample,
+            ),
+            PluginPrefixRoute(
+                HttpMethod.POST,
+                SceneBuilderRoute.MODELS,
+                self.answer_model_upload,
+                streams_body=True,
             ),
         ]
 
@@ -223,6 +238,25 @@ class SceneBuilderRoutes:
             identifier = self.point_clouds.keep_scan(ScanFormat(format_name), stream)
         else:
             raise UnsupportedPointCloudFormat(format_name)
+        return Response.of_json(self.library.resource(identifier))
+
+    def answer_model_upload(self, request: Request, format_name: str) -> Response:
+        """
+        The route streams its body, so a model is written to disk as it arrives before
+        the world's parser reads it.
+
+        :param request: A request whose body is a model file, named by
+            :attr:`ModelUploadParameter.NAME`.
+        :param format_name: The file's :class:`ModelFormat` value.
+        :return: The URDF written from the model, as the library lists it.
+        :raises UnsupportedModelFormat: For another format.
+        """
+        if format_name not in {member.value for member in ModelFormat}:
+            raise UnsupportedModelFormat(format_name)
+        names = request.parameters().get(ModelUploadParameter.NAME, [])
+        identifier = self.models.keep(
+            ModelFormat(format_name), names[0] if names else "", request.body_stream()
+        )
         return Response.of_json(self.library.resource(identifier))
 
     def answer_sample(self, request: Request, path: str) -> Response:

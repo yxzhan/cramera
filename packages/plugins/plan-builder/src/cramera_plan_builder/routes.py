@@ -273,17 +273,19 @@ class PlanBuilderRoutes:
         """
         :param request: A request for an object model's file.
         :param path: The file, relative to the workspace's object directory.
-        :return: The file.
+        :return: The file, revalidated.
         """
-        return Response.of_file(self.workspace.workspace().object_file(path))
+        return Response.of_revalidated_file(
+            self.workspace.workspace().object_file(path), request
+        )
 
     def answer_robot_file(self, request: Request, path: str) -> Response:
         """
         :param request: A request for a robot model's file.
         :param path: The file: ``<robot>/<path>``.
-        :return: The file.
+        :return: The file, revalidated.
         """
-        return Response.of_file(self.robot_files.file(path))
+        return Response.of_revalidated_file(self.robot_files.file(path), request)
 
     # %% plans
 

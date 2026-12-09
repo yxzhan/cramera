@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from typing_extensions import Any, Callable, Iterator, List, Type
+from typing_extensions import Any, Callable, FrozenSet, Iterable, Iterator, List, Type
 
 from cramera_bridge.geometry import NumericPose
 from cramera_bridge.questions.desk import QuestionDesk
@@ -22,9 +22,9 @@ from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.semantic_annotations.mixins import HasSupportingSurface
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Handle
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Point3,
-    Pose,
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+    Pose3Dimensional,
 )
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import (
@@ -151,7 +151,11 @@ class WorldAnnotations:
 
     def __iter__(self) -> Iterator[SemanticAnnotation]:
         return iter(
-            list(self.world.get_semantic_annotations_by_type(self.annotation_type))
+            list(
+                self.world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=self.annotation_type
+                )
+            )
         )
 
 
@@ -224,7 +228,11 @@ class WorldKnowledge:
             about annotations the world holds.
         """
         presets = RobotQuestions(
-            len(self.world.get_semantic_annotations_by_type(AbstractRobot))
+            len(
+                self.world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=AbstractRobot
+                )
+            )
         ).presets()
         presets.append(
             Preset(WorldQuestion.BODIES, EntityListing(WorldVariable.BODY).every())
@@ -237,12 +245,42 @@ class WorldKnowledge:
         presets.extend(
             Preset(question, EntityListing(variable).every())
             for question, variable, annotation_type in annotation_questions
-            if self.world.get_semantic_annotations_by_type(annotation_type)
+            if self.world.get_semantic_annotations_by_type(
+                semantic_annotation_type=annotation_type
+            )
         )
         return presets
 
 
 # %% presentation
+
+
+@dataclass(frozen=True)
+class BodyHighlightKeys:
+    """
+    The key the viewer lights a body up under: a free object's key, or the name of any
+    other body, which is the name of its link in the bundle.
+    """
+
+    object_identities: FrozenSet[Any]
+    """
+    The identities of the free objects.
+    """
+
+    @classmethod
+    def of_objects(cls, objects: Iterable[Body]) -> BodyHighlightKeys:
+        """
+        :param objects: The current free objects.
+        :return: The keys of the bodies while these are the free objects.
+        """
+        return cls(frozenset(body.id for body in objects))
+
+    def key_of(self, body: Body) -> str:
+        """
+        :param body: A body of the world.
+        :return: Its key.
+        """
+        return str(body.id) if body.id in self.object_identities else str(body.name)
 
 
 @dataclass(frozen=True)
@@ -259,8 +297,7 @@ class WorldHighlightKeys(HighlightKeys):
 
     def keys_of(self, value: Any) -> List[str]:
         if isinstance(value, Body):
-            object_keys = {body.id for body in self.objects()}
-            return [str(value.id) if value.id in object_keys else str(value.name)]
+            return [BodyHighlightKeys.of_objects(self.objects()).key_of(value)]
         if isinstance(value, SemanticAnnotation):
             return [key for body in value.bodies for key in self.keys_of(body)]
         return []
@@ -273,10 +310,17 @@ class SpatialValueFormat(ValueFormat):
     """
 
     def accepts(self, value: Any) -> bool:
-        return isinstance(value, (HomogeneousTransformationMatrix, Pose, Point3))
+        return isinstance(
+            value,
+            (
+                HomogeneousTransformationMatrix3Dimensional,
+                Pose3Dimensional,
+                Point3Dimensional,
+            ),
+        )
 
     def text(self, value: Any) -> str:
-        if isinstance(value, Point3):
+        if isinstance(value, Point3Dimensional):
             return "(%.2f, %.2f, %.2f)" % tuple(value.to_np()[:3])
         return NumericPose.of_matrix(value.to_np()).label
 

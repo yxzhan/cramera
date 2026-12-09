@@ -13,7 +13,8 @@ import {
   ViewerEvent,
   ViewerRoute,
 } from '../../protocol.js';
-import { LIVE_PARAMETER, withScene } from '../../core/scene-address.js';
+import { showBusy } from '../../core/busy.js';
+import { withScene } from '../../core/scene-address.js';
 import { SidePanel } from '../../panels/panel-host.js';
 
 /**
@@ -25,6 +26,11 @@ export const PANEL_TITLE = 'Runs';
  * How often the panel reads the runs' state, in milliseconds.
  */
 export const POLL_INTERVAL = 2000;
+
+/**
+ * What the panel says until the server first answered.
+ */
+export const READING_TEXT = 'Reading the runs…';
 
 // %% words
 
@@ -50,9 +56,7 @@ export function stateText(status, runs) {
  * @returns {URL} The page replaying the recording instead of following a live run.
  */
 export function replayAddress(href, scene) {
-  const url = withScene(href, scene);
-  url.searchParams.delete(LIVE_PARAMETER);
-  return url;
+  return withScene(href, scene);
 }
 
 // %% panel
@@ -124,6 +128,8 @@ export class SceneRunsPanel {
     this.#runs.className = 'runs';
     this.#status = document.createElement('p');
     this.#status.className = 'run-state';
+    this.#status.textContent = READING_TEXT;
+    showBusy(this.#status, true);
     this.#controls = document.createElement('div');
     this.#controls.className = 'run-controls';
     this.#notice = document.createElement('p');
@@ -184,6 +190,7 @@ export class SceneRunsPanel {
       return item;
     }));
     this.#status.textContent = stateText(status, runs);
+    showBusy(this.#status, false);
     const controls = [];
     if (running) controls.push(this.#button('Stop', () => this.stop()));
     if (status?.[SceneRunStatusKey.STATE] === SceneRunState.RECORDED) {
@@ -204,6 +211,7 @@ export class SceneRunsPanel {
   async #request(send) {
     const state = await send().catch((error) => {
       this.#notice.textContent = error.message;
+      showBusy(this.#status, false);
       return null;
     });
     if (!state) return false;

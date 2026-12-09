@@ -47,6 +47,7 @@ test('plugins the header links to register after those that only add to the scen
   assert.deepEqual(registered, ['questions', 'tour', 'workshop']);
   assert.equal(context.query, 'query');
   assert.equal(context.info, info);
+  assert.equal(context.withoutTabs().scenes, context.scenes, 'every plugin offers scenes to the one picker');
 });
 
 test('a plugin the header links to adds its panel without a tab, shown only on request', async () => {

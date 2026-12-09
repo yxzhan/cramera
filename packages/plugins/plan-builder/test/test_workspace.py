@@ -35,8 +35,9 @@ def finder_without(*absent: CramModule):
     :param absent: Modules the finder does not find.
     :return: A finder that finds every other module as code.
     """
+    missing = {module.module for module in absent}
     return lambda name: (
-        None if name in absent else ModuleSpec(name, loader=None, origin=f"{name}.py")
+        None if name in missing else ModuleSpec(name, loader=None, origin=f"{name}.py")
     )
 
 

@@ -42,6 +42,7 @@ class WorldStatePublisher:
         selected_robot: Optional[AbstractRobot],
         markers_version: int,
         marker_poses: Optional[Dict[str, Pose]] = None,
+        collision_checks_version: int = 0,
     ) -> LiveState:
         """
         Read the world's current state into a new snapshot, with the joints left to the
@@ -52,6 +53,7 @@ class WorldStatePublisher:
         :param markers_version: The version of the marker overlay.
         :param marker_poses: The poses of that overlay's markers that follow a body, by
             their positions among its markers.
+        :param collision_checks_version: The version of the collision checks.
         :return: The new snapshot.
         """
         world = model.world
@@ -82,6 +84,7 @@ class WorldStatePublisher:
                 model_bases=model_bases,
                 markers_version=markers_version,
                 marker_poses=marker_poses or {},
+                collision_checks_version=collision_checks_version,
             )
             return self.latest
 

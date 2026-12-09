@@ -38,6 +38,12 @@ class GeneratedMapping(StrEnum):
     everything they refer to.
     """
 
+    STATECHARTS = "cramph.orm.ormatic_interface"
+    """
+    The mapping of cramph's statecharts, whose ``StatechartMappingDAO`` table holds the
+    statechart each plan ran as.
+    """
+
 
 # %% storing
 

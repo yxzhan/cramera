@@ -71,5 +71,14 @@ def test_an_identifier_resolves_into_its_library_or_the_mesh_directory(tmp_path)
     assert [model.identifier for model in libraries.models()] == [CUP, BOX]
 
 
+def test_a_mesh_has_no_file_where_the_mesh_directory_is_not_installed():
+    libraries = ObjectLibraries([ObjectLibrary(LIBRARY)])
+    assert libraries.path_of("milk.stl", None) is None
+    assert (
+        libraries.path_of(CUP, None)
+        == LIBRARY / "objects/kitchen/012-cup_with_lid/model.urdf"
+    )
+
+
 def test_the_repository_resources_are_beside_the_packages():
     assert REPOSITORY_RESOURCES == Path(__file__).resolve().parents[4] / "resources"

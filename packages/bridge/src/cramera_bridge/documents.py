@@ -38,19 +38,23 @@ class DocumentFile:
     The file.
     """
 
-    def write(self, document: JsonDocument) -> None:
+    def write(
+        self, document: JsonDocument, indent: Optional[int] = JSON_INDENT
+    ) -> None:
         """
         Write the document so a reader sees either the old or the new file, never a
         partly written one.
 
         :param document: The document to write.
+        :param indent: The indentation, or None to write the document on one line, for a
+            large file nobody reads in a diff.
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(
             dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
         )
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(document.to_json(), stream, indent=JSON_INDENT)
+            json.dump(document.to_json(), stream, indent=indent)
         os.replace(temporary, self.path)
 
     def read(self, document_class: Type[DocumentType]) -> DocumentType:

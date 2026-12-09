@@ -17,6 +17,7 @@ import {
   ResourceKind,
   ViewerEvent,
 } from 'cramera-viewer/protocol.js';
+import { BUSY_CLASS } from 'cramera-viewer/core/busy.js';
 import { EventBus } from 'cramera-viewer/core/event-bus.js';
 import { PanelHost } from 'cramera-viewer/panels/panel-host.js';
 import { BuilderEnvironment, BuilderPage } from '../../src/cramera_scene_builder/web/builder/builder-page.js';
@@ -39,6 +40,7 @@ class FakeApi {
     this.catalogAnswer = read('catalog.json');
     this.saved = [];
     this.uploads = [];
+    this.modelUploads = [];
     this.templates = [];
   }
 
@@ -68,6 +70,11 @@ class FakeApi {
   async upload(file, format) {
     this.uploads.push([file.name, format]);
     return this.catalogAnswer[CatalogKey.RESOURCES].find((resource) => resource[ResourceKey.KIND] === ResourceKind.POINT_CLOUD);
+  }
+
+  async uploadModel(file, format, name) {
+    this.modelUploads.push([file.name, format, name]);
+    return this.catalogAnswer[CatalogKey.RESOURCES].find((resource) => resource[ResourceKey.KIND] === ResourceKind.URDF);
   }
 
   assetUrl(identifier) {
@@ -118,10 +125,15 @@ class RecordingView {
   }
 }
 
-async function started({ query = '', storage = new FakeStorage(), returning = false, withView = true } = {}) {
+/**
+ * Build the page without starting it.
+ * @param {Object} options The page's query, the tab's storage, whether the tab returned
+ *   to the page, whether the browser shows a 3D view, the fake API, and what builds the
+ *   3D view instead of a recording one.
+ */
+function newPage({ query = '', storage = new FakeStorage(), returning = false, withView = true, api = new FakeApi(), createView = null } = {}) {
   const document = new FakeDocument();
   const root = document.createElement('div');
-  const api = new FakeApi();
   const downloads = [];
   let view = null;
   const page = new BuilderPage(
@@ -133,13 +145,18 @@ async function started({ query = '', storage = new FakeStorage(), returning = fa
       query: new URLSearchParams(query),
       returning,
       viewerUrl: '../../',
-      createView: withView ? (container, listeners) => (view = new RecordingView(listeners)) : null,
+      createView: createView ?? (withView ? (container, listeners) => (view = new RecordingView(listeners)) : null),
       download: (blob, name) => downloads.push([blob, name]),
     }),
   );
-  await page.start();
-  await settled();
   return { page, root, api, document, storage, downloads, view: () => view };
+}
+
+async function started(options = {}) {
+  const opened = newPage(options);
+  await opened.page.start();
+  await settled();
+  return opened;
 }
 
 const status = (root) => root.findAll((element) => element.className === 'status-line')[0];
@@ -169,6 +186,25 @@ test('the page is ready once the view has shown every model', async () => {
   view().loading = false;
   view().listeners.onLoaded('instance-1');
   assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
+});
+
+test('a catalog that cannot be read is said in the status line, without the waiting sign', async () => {
+  const api = new FakeApi();
+  api.catalog = async () => { throw new Error('The viewer does not answer.'); };
+  const { root, page, document } = await started({ api });
+  assert.equal(page.state, null);
+  assert.match(status(root).textContent, /does not answer/);
+  assert.equal(status(root).classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.FAILED);
+  assert.equal(root.findAll((element) => element.className === 'status-line').length, 1);
+});
+
+test('a page that cannot start says why in its own status line', async () => {
+  const { root, page, document } = newPage({ createView: () => { throw new Error('no WebGL context'); } });
+  await page.start().catch((error) => page.fail(error.message));
+  assert.match(status(root).textContent, /could not start: no WebGL context/);
+  assert.equal(status(root).classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.FAILED);
 });
 
 test('without WebGL the page says so and keeps the fields', async () => {
@@ -331,6 +367,37 @@ test('an uploaded scan is placed as a locked reference in its unit', async () =>
   assert.equal(reference[InstanceKey.POINT_CLOUD][AppearanceKey.LOCKED], true);
 });
 
+test('an upload shows the waiting sign until the server answers', async () => {
+  const { root, api, document } = await started();
+  let answer;
+  const upload = api.upload.bind(api);
+  api.upload = (file, format) => new Promise((resolve) => { answer = () => resolve(upload(file, format)); });
+  const [, , file] = byAction(root, BuilderAction.UPLOAD);
+  file.files = [{ name: 'room.e57' }];
+  file.dispatch(DomEvent.CHANGE);
+  await settled();
+  assert.match(status(root).textContent, /^Uploading room\.e57 and turning it into a point cloud/);
+  assert.equal(status(root).classList.contains(BUSY_CLASS), true);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
+  answer();
+  await settled();
+  assert.match(status(root).textContent, /^Placed room/);
+  assert.equal(status(root).classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
+});
+
+test('an upload the server refuses ends the waiting sign with why', async () => {
+  const { root, api } = await started();
+  api.upload = async () => { throw new Error('The scan holds no points.'); };
+  const [, , file] = byAction(root, BuilderAction.UPLOAD);
+  file.files = [{ name: 'room.ply' }];
+  file.dispatch(DomEvent.CHANGE);
+  await settled();
+  assert.equal(status(root).textContent, 'The scan holds no points.');
+  assert.equal(status(root).classList.contains(BUSY_CLASS), false);
+  assert.equal(status(root).dataset.state, PageState.FAILED);
+});
+
 test('a file of another format is not uploaded', async () => {
   const { root, api } = await started();
   const [, , file] = byAction(root, BuilderAction.UPLOAD);
@@ -338,6 +405,42 @@ test('a file of another format is not uploaded', async () => {
   file.dispatch(DomEvent.CHANGE);
   await settled();
   assert.deepEqual(api.uploads, []);
+  assert.equal(status(root).dataset.state, PageState.FAILED);
+});
+
+test('an uploaded model is placed as the library lists it', async () => {
+  const { root, page, api } = await started();
+  const [, file] = byAction(root, BuilderAction.UPLOAD_MODEL);
+  file.files = [{ name: 'My kitchen.USDA' }];
+  file.dispatch(DomEvent.CHANGE);
+  await settled();
+  const model = api.catalogAnswer[CatalogKey.RESOURCES].find((resource) => resource[ResourceKey.KIND] === ResourceKind.URDF);
+  const [instance] = page.state.draft[DraftKey.INSTANCES];
+  assert.deepEqual(api.modelUploads, [['My kitchen.USDA', 'usda', 'My kitchen']]);
+  assert.equal(instance[InstanceKey.ASSET], model[ResourceKey.IDENTIFIER]);
+  assert.equal(instance[InstanceKey.NAME], model[ResourceKey.NAME]);
+  assert.match(status(root).textContent, /^Placed /);
+});
+
+test('a model the server cannot read ends the waiting sign with why', async () => {
+  const { root, api } = await started();
+  api.uploadModel = async () => { throw new Error('The model cannot be read.'); };
+  const [, file] = byAction(root, BuilderAction.UPLOAD_MODEL);
+  file.files = [{ name: 'drawer.urdf' }];
+  file.dispatch(DomEvent.CHANGE);
+  await settled();
+  assert.equal(status(root).textContent, 'The model cannot be read.');
+  assert.equal(status(root).classList.contains(BUSY_CLASS), false);
+  assert.equal(status(root).dataset.state, PageState.FAILED);
+});
+
+test('a file of another format is not uploaded as a model', async () => {
+  const { root, api } = await started();
+  const [, file] = byAction(root, BuilderAction.UPLOAD_MODEL);
+  file.files = [{ name: 'drawer.obj' }];
+  file.dispatch(DomEvent.CHANGE);
+  await settled();
+  assert.deepEqual(api.modelUploads, []);
   assert.equal(status(root).dataset.state, PageState.FAILED);
 });
 

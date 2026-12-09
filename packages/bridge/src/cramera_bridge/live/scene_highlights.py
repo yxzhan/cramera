@@ -80,9 +80,13 @@ class SceneHighlighter:
         :param region: A region with an area.
         :return: The box around its area, where the region is in the world now.
         """
-        box = region.area.as_bounding_box_collection_in_frame(region).bounding_box()
+        box = region.area.bounding_box_collection_in_frame(
+            reference_frame=region
+        ).bounding_box()
         center = box.center.to_np()[:3]
-        region_pose = self.world.compute_forward_kinematics_np(self.world.root, region)
+        region_pose = self.world.compute_forward_kinematics_np(
+            root=self.world.root, tip=region
+        )
         box_pose = region_pose @ numpy.block(
             [[numpy.eye(3), center.reshape(3, 1)], [numpy.zeros((1, 3)), 1.0]]
         )

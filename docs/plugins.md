@@ -101,6 +101,7 @@ export function register(context) {
 | `info` | The viewer's information; `info[ViewerInfoKey.SERVING]` is `Serving.STATIC` on a static site, where plugin routes do not exist. |
 | `api` | The `ViewerApi`; `api.url('/api/plugins/<name>/<route>')` gives a route's URL below the page's base. |
 | `view` | The `SceneView`: `scene`, `content`, `camera`, `renderer`, `requestRender()`. |
+| `scenes` | The `SceneOffers` of the scene picker: `offer(name, [new SceneOffer(entry, make)], notes)` offers scenes the plugin makes when first opened, such as stored runs, after the saved bundles. `entry` is an index entry by `IndexEntryKey` naming the bundle and its labels; `make(report)` makes it, telling how far with `report(text, progress)`, and settles with the bundle's name, which the picker then opens and offers as saved. The picker shows `notes` below its selects. |
 
 Rules for browser modules:
 
@@ -114,6 +115,11 @@ Rules for browser modules:
   `--text`, `--text-muted`, `--border`, `--accent`, `--control`, `--radius`, `--font`,
   ...), so the plugin follows the dark theme, which is the default, and the light
   theme a person may choose with the top bar's theme switch (`:root[data-theme="light"]`).
+- Show that a part waits for data with `showBusy(element, busy, progress)` from
+  `core/busy.js`, with a `Progress(done, total)` where it is known how much has
+  arrived, rather than with a sign of your own, so every page shows waiting alike. A
+  page of your own says how far it is with `PageStatus` from `core/page-status.js`,
+  whose `loadingFiles(name, done, total)` counts a scene's files.
 - Own your elements and listeners and remove them when a scene is replaced, by
   subscribing to `ViewerEvent.SCENE_LOADING`.
 - Insert user and scene text as `textContent`, never as HTML.

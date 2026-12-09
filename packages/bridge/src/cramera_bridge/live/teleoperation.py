@@ -5,6 +5,9 @@ A driver thread servos each commanded arm's tool frame towards its target: every
 moves the target a bounded step from where the tool is, solves the inverse kinematics of
 that near pose and writes the joint values. A target the arm cannot reach leaves the arm
 where it is for that tick.
+
+The inverse kinematics is solved here, by damped least squares within the joints'
+limits, as CRAM offers no solver of its own.
 """
 
 from __future__ import annotations
@@ -13,7 +16,9 @@ import threading
 from dataclasses import dataclass, field
 
 import numpy
-from typing_extensions import TYPE_CHECKING, Dict, Optional, Tuple
+from scipy.optimize import lsq_linear
+from scipy.spatial.transform import Rotation
+from typing_extensions import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from cramera_bridge.exceptions import (
     TeleoperationStillRunning,
@@ -21,15 +26,18 @@ from cramera_bridge.exceptions import (
 )
 from cramera_bridge.geometry import NumericPose
 from cramera_bridge.live.activity import SimulationActivity
+from cramera_bridge.live.world_lock import WorldFirstLock
 from cramera_bridge.robots import RobotParts
 from cramera_protocol.live_messages import TeleoperationRequest
+from krrood.symbolic_math.symbolic_math import CompiledFunction, VariableParameters
 from semantic_digital_twin.datastructures.definitions import GripperState
-from semantic_digital_twin.spatial_computations.ik_solver import IKSolverException
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 
 if TYPE_CHECKING:
     from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
     from semantic_digital_twin.world import World
+    from semantic_digital_twin.world_description.degree_of_freedom import (
+        DegreeOfFreedom,
+    )
 
 TICKS_PER_SECOND = 30.0
 """
@@ -54,6 +62,29 @@ INVERSE_KINEMATICS_ITERATIONS = 60
 The iterations one solve may take; a near step converges in far fewer.
 """
 
+SOLVED_TOLERANCE = 1e-3
+"""
+How near the tool frame must come to a stepped target for the solve to count, in metres
+and in radians.
+"""
+
+DAMPING = 1e-3
+"""
+How strongly a solve's iteration keeps the joints where they are, which keeps it stable
+where the arm is stretched out.
+"""
+
+LARGEST_JOINT_STEP = 0.1
+"""
+How far one iteration may move a joint, in radians or metres.
+"""
+
+SMALLEST_JOINT_STEP = 1e-9
+"""
+An iteration moving the joints less than this, in radians or metres, ends the solve, as
+the arm has come as near as it can.
+"""
+
 STOP_TIMEOUT_SECONDS = 2.0
 """
 How long stopping waits for the driver thread.
@@ -74,6 +105,171 @@ DRIVER_THREAD_NAME = "cramera-teleoperation"
 """
 The name of the driver thread.
 """
+
+# %% inverse kinematics
+
+
+@dataclass
+class ArmChain:
+    """
+    The joints between an arm's root and its tool frame, which a near tool pose is
+    solved for.
+    """
+
+    world: World
+    """
+    The world.
+    """
+
+    arm: Arm
+    """
+    The arm's annotation.
+    """
+
+    degrees_of_freedom: List[DegreeOfFreedom] = field(init=False)
+    """
+    The degrees of freedom moving the tool frame relative to the arm's root.
+    """
+
+    forward_kinematics: CompiledFunction = field(init=False)
+    """
+    The tool frame's pose in the arm's root frame, of the positions of
+    :attr:`degrees_of_freedom`.
+    """
+
+    pose_derivatives: CompiledFunction = field(init=False)
+    """
+    How each entry of :attr:`forward_kinematics` follows each of
+    :attr:`degrees_of_freedom`, of their positions: a row per entry of the pose, its
+    columns one after another, and a column per degree of freedom.
+    """
+
+    def __post_init__(self) -> None:
+        tip = self.arm.end_effector.tool_frame
+        self.degrees_of_freedom = [
+            degree_of_freedom
+            for connection in self.world.compute_chain_of_connections(
+                root=self.arm.root, tip=tip
+            )
+            for degree_of_freedom in connection.active_dofs
+        ]
+        pose = self.world.compose_forward_kinematics_expression(
+            root=self.arm.root, tip=tip
+        )
+        positions = [
+            degree_of_freedom.variables.position
+            for degree_of_freedom in self.degrees_of_freedom
+        ]
+        parameters = VariableParameters.from_lists(positions)
+        self.forward_kinematics = pose.compile(parameters=parameters)
+        self.pose_derivatives = pose.jacobian(variables=positions).compile(
+            parameters=parameters
+        )
+
+    def positions(self) -> numpy.ndarray:
+        """
+        :return: The positions of :attr:`degrees_of_freedom` in the world.
+        """
+        return numpy.array(
+            [
+                self.world.state[degree_of_freedom.id].position
+                for degree_of_freedom in self.degrees_of_freedom
+            ]
+        )
+
+    def limits(self) -> Tuple[numpy.ndarray, numpy.ndarray]:
+        """
+        :return: The lower and upper position limits of :attr:`degrees_of_freedom`,
+            infinite where a joint has none.
+        """
+        lower = [
+            degree_of_freedom.limits.lower.position
+            for degree_of_freedom in self.degrees_of_freedom
+        ]
+        upper = [
+            degree_of_freedom.limits.upper.position
+            for degree_of_freedom in self.degrees_of_freedom
+        ]
+        return (
+            numpy.array([-numpy.inf if value is None else value for value in lower]),
+            numpy.array([numpy.inf if value is None else value for value in upper]),
+        )
+
+    def pose(self, positions: numpy.ndarray) -> numpy.ndarray:
+        """
+        :param positions: Positions of :attr:`degrees_of_freedom`.
+        :return: The tool frame's pose in the arm's root frame there.
+        """
+        return numpy.array(self.forward_kinematics(positions.astype(float)), copy=True)
+
+    @staticmethod
+    def error(target: numpy.ndarray, pose: numpy.ndarray) -> numpy.ndarray:
+        """
+        :param target: The pose to reach.
+        :param pose: The pose reached.
+        :return: The translation and the rotation vector from the reached pose to the
+            target, in the arm's root frame.
+        """
+        rotation = Rotation.from_matrix(target[:3, :3] @ pose[:3, :3].T)
+        return numpy.concatenate([target[:3, 3] - pose[:3, 3], rotation.as_rotvec()])
+
+    def jacobian(self, positions: numpy.ndarray, pose: numpy.ndarray) -> numpy.ndarray:
+        """
+        :param positions: Positions of :attr:`degrees_of_freedom`.
+        :param pose: The tool frame's pose there.
+        :return: How the tool frame's translation and rotation follow each degree of
+            freedom there, a column each: the derivative of its position, then that of
+            its rotation times the rotation's transpose, a skew-symmetric matrix read as
+            the vector it turns about.
+        """
+        derivatives = numpy.asarray(
+            self.pose_derivatives(positions.astype(float))
+        ).reshape(4, 4, len(positions), order="F")
+        turning = numpy.einsum("ikj,lk->ilj", derivatives[:3, :3], pose[:3, :3])
+        return numpy.vstack(
+            [derivatives[:3, 3], turning[2, 1], turning[0, 2], turning[1, 0]]
+        )
+
+    def solve(self, target: numpy.ndarray) -> Optional[Dict[DegreeOfFreedom, float]]:
+        """
+        Iterate damped least squares steps from the world's positions, each within the
+        joints' limits; a joint the world holds beyond a limit may only move back.
+
+        :param target: The tool frame's pose to reach, in the arm's root frame.
+        :return: The positions reaching it, or None when the arm cannot come within
+            :data:`SOLVED_TOLERANCE` of it.
+        """
+        positions = self.positions()
+        lower, upper = self.limits()
+        lower, upper = numpy.minimum(lower, positions), numpy.maximum(upper, positions)
+        count = len(positions)
+        for _ in range(INVERSE_KINEMATICS_ITERATIONS):
+            pose = self.pose(positions)
+            error = self.error(target, pose)
+            if (
+                numpy.linalg.norm(error[:3]) < SOLVED_TOLERANCE
+                and numpy.linalg.norm(error[3:]) < SOLVED_TOLERANCE
+            ):
+                return dict(zip(self.degrees_of_freedom, positions))
+            step = lsq_linear(
+                numpy.vstack(
+                    [self.jacobian(positions, pose), DAMPING * numpy.eye(count)]
+                ),
+                numpy.concatenate([error, numpy.zeros(count)]),
+                bounds=(
+                    numpy.maximum(lower - positions, -LARGEST_JOINT_STEP),
+                    numpy.minimum(upper - positions, LARGEST_JOINT_STEP),
+                ),
+                # exact for an arm's few joints, and several times faster than the
+                # default method, which a solve that starts where the arm is stretched
+                # out, as the PR2's arms are, runs dozens of times
+                method="bvls",
+            ).x
+            if numpy.linalg.norm(step) < SMALLEST_JOINT_STEP:
+                return None
+            positions = numpy.clip(positions + step, lower, upper)
+        return None
+
 
 # %% one arm
 
@@ -104,10 +300,16 @@ class ServoedArm:
     The tool frame's orientation then, held while the hand moves.
     """
 
+    chain: ArmChain = field(init=False)
+    """
+    The joints the hand moves.
+    """
+
     def __post_init__(self) -> None:
         pose = self.tool_pose()
         self.centre = numpy.asarray(pose.position)
         self.orientation = pose.quaternion
+        self.chain = ArmChain(self.world, self.arm)
 
     def tool_pose(self) -> NumericPose:
         """
@@ -115,7 +317,7 @@ class ServoedArm:
         """
         return NumericPose.of_matrix(
             self.world.compute_forward_kinematics_np(
-                self.arm.root, self.arm.end_effector.tool_frame
+                root=self.arm.root, tip=self.arm.end_effector.tool_frame
             )
         )
 
@@ -137,20 +339,13 @@ class ServoedArm:
             return False
         if distance > MAXIMUM_STEP_METRES:
             step = step / distance * MAXIMUM_STEP_METRES
-        stepped = current + step
-        target = HomogeneousTransformationMatrix.from_xyz_quaternion(
-            *stepped, *self.orientation, reference_frame=self.arm.root
-        )
-        # an unreachable step is an expected outcome of hand control, which the solver
-        # reports only by raising; the arm then keeps its pose for this tick
-        try:
-            solution = self.world.compute_inverse_kinematics(
-                self.arm.root,
-                self.arm.end_effector.tool_frame,
-                target,
-                max_iterations=INVERSE_KINEMATICS_ITERATIONS,
-            )
-        except IKSolverException:
+        target = numpy.eye(4)
+        target[:3, :3] = Rotation.from_quat(self.orientation).as_matrix()
+        target[:3, 3] = current + step
+        # an unreachable step is an expected outcome of hand control; the arm then keeps
+        # its pose for this tick
+        solution = self.chain.solve(target)
+        if solution is None:
             return False
         for degree_of_freedom, value in solution.items():
             self.world.state[degree_of_freedom.id].position = value
@@ -165,12 +360,12 @@ class ServoedArm:
         """
         end_effector = self.arm.end_effector
         if not (
-            end_effector.has_joint_state_of_type(GripperState.OPEN)
-            and end_effector.has_joint_state_of_type(GripperState.CLOSE)
+            end_effector.has_joint_state_of_type(state_type=GripperState.OPEN)
+            and end_effector.has_joint_state_of_type(state_type=GripperState.CLOSE)
         ):
             return False
-        opened = end_effector.get_joint_state_by_type(GripperState.OPEN)
-        closed = end_effector.get_joint_state_by_type(GripperState.CLOSE)
+        opened = end_effector.get_joint_state_by_type(state_type=GripperState.OPEN)
+        closed = end_effector.get_joint_state_by_type(state_type=GripperState.CLOSE)
         closed_values = {
             connection: value
             for connection, value in zip(closed.connections, closed.target_values)
@@ -220,9 +415,10 @@ class TeleoperationDriver:
     Tells whether a plan moves the robot, in which case the driver stands aside.
     """
 
-    world_lock: threading.RLock
+    world_lock: WorldFirstLock
     """
-    The lock every reader and writer of the world holds.
+    The publisher's lock every reader and writer of the world holds, which takes the
+    world's own lock first.
     """
 
     targets: Dict[str, TeleoperationRequest] = field(default_factory=dict, init=False)

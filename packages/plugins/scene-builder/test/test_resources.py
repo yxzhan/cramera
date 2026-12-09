@@ -68,6 +68,7 @@ def test_the_roots_are_the_uploads_the_scenes_and_the_configured_directories(
 ):
     assert library.roots == {
         ReservedResourceRoot.POINT_CLOUDS: storage.point_clouds,
+        ReservedResourceRoot.MODELS: storage.models,
         SceneSource.DEMO: workspace / "scenes",
         LIBRARY_ROOT: workspace / LIBRARY_ROOT,
     }

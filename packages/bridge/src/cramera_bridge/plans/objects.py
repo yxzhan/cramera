@@ -1,7 +1,8 @@
 """
 Object libraries: directories of ready-made object models, each a folder with a URDF and
 its meshes, that the plan builder offers besides the meshes beside coraplex, such as the
-``private_meshes`` repository checked out under this repository's ``resources``.
+``semantic_digital_twin_meshes`` repository checked out as ``private_meshes`` under this
+repository's ``resources``.
 
 A library model is named ``<library>/<path of its URDF in the library>``, so the plan,
 the builder's file route and the generated demo all resolve it the same way; a mesh
@@ -212,14 +213,16 @@ class ObjectLibraries:
         """
         return {library.name: library.directory for library in self.libraries}
 
-    def path_of(self, identifier: str, directory: Path) -> Path:
+    def path_of(self, identifier: str, directory: Optional[Path]) -> Optional[Path]:
         """
         :param identifier: An object model's identifier.
-        :param directory: The directory of the models no library holds.
-        :return: The model's file.
+        :param directory: The directory of the models no library holds, None where it
+            is not installed.
+        :return: The model's file; None for a model no library holds where that
+            directory is not installed.
         """
         library, _, relative = identifier.partition(SEPARATOR)
         roots = self.roots()
         if relative and library in roots:
             return roots[library] / relative
-        return directory / identifier
+        return None if directory is None else directory / identifier

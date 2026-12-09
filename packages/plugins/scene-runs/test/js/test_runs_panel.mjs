@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SceneRunsName, SceneRunState, ViewerEvent } from 'cramera-viewer/protocol.js';
+import { BUSY_CLASS } from 'cramera-viewer/core/busy.js';
 import { EventBus } from 'cramera-viewer/core/event-bus.js';
-import { POLL_INTERVAL, PANEL_TITLE, register, replayAddress, stateText } from '../../src/cramera_scene_runs/web/index.js';
+import { POLL_INTERVAL, PANEL_TITLE, READING_TEXT, register, replayAddress, stateText } from '../../src/cramera_scene_runs/web/index.js';
 import { FakeDocument } from 'cramera-testing/fake-document.mjs';
 
 const PAGE = 'https://cramera.example.org/phone/?live=http%3A%2F%2F127.0.0.1%3A8765&panel=scene-runs';
@@ -96,6 +97,23 @@ test('the panel lists the offered runs and reads their state regularly', async (
   assert.equal(runs.children[0].children.length, 3, 'Start and Replay of the recorded run');
   assert.equal(runs.children[1].children.length, 2, 'Start only');
   assert.equal(state.textContent, 'No run started yet.');
+});
+
+test('the panel shows the waiting sign until the server first answers', async () => {
+  const { panel } = registered([{ runs: RUNS }]);
+  const [, , state] = panel.element.children;
+  assert.equal(state.textContent, READING_TEXT);
+  assert.equal(state.classList.contains(BUSY_CLASS), true);
+  await settled();
+  assert.equal(state.classList.contains(BUSY_CLASS), false);
+});
+
+test('a server that does not answer ends the waiting sign and says why', async () => {
+  const { panel } = registered([new Error('The viewer does not answer.')]);
+  await settled();
+  const [, , state, , notice] = panel.element.children;
+  assert.equal(state.classList.contains(BUSY_CLASS), false);
+  assert.match(notice.textContent, /does not answer/);
 });
 
 test('starting a run follows it live and offers to stop it', async () => {

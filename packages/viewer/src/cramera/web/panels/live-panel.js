@@ -14,6 +14,7 @@ import {
   SavedSceneKey,
   SceneDestination,
 } from '../protocol.js';
+import { showBusy } from '../core/busy.js';
 import { DEFAULT_LIVE_ADDRESS } from '../live/live-client.js';
 import { SidePanel } from './panel-host.js';
 
@@ -34,6 +35,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   [Capability.OBJECT_PLACEMENT]: 'moving objects',
   [Capability.ROBOT_SELECTION]: 'choosing the robot',
   [Capability.DETECTED_EVENTS]: 'segmind’s events',
+  [Capability.COLLISION_CHECKS]: 'collision checks',
 });
 
 /**
@@ -109,6 +111,7 @@ export class LiveBadge {
     this.element.hidden = state === LiveBadgeState.OFF;
     this.element.textContent = LiveBadge.text(state, address);
     this.element.title = state === LiveBadgeState.OFF ? '' : 'Open the Live panel';
+    showBusy(this.element, state === LiveBadgeState.CONNECTING);
   }
 
   /**
@@ -117,7 +120,7 @@ export class LiveBadge {
    * @returns {string} What the badge says.
    */
   static text(state, address) {
-    if (state === LiveBadgeState.CONNECTING) return `◌ Waiting for ${address.replace(/^https?:\/\//, '') || 'the live publisher'}…`;
+    if (state === LiveBadgeState.CONNECTING) return `Waiting for ${address.replace(/^https?:\/\//, '') || 'the live publisher'}…`;
     if (state === LiveBadgeState.LIVE) return '● LIVE';
     if (state === LiveBadgeState.LOST) return '■ Live run ended · showing its last state';
     return '';
@@ -423,6 +426,7 @@ export class LivePanel {
     if (!connecting) this.#state.textContent = 'Not connected. Start a demo with cramera-live, or a plan in the Plan Builder, then connect.';
     else if (!info) this.#state.textContent = 'Waiting for the publisher to answer. A run that ended stays shown as it was last.';
     else this.#state.textContent = `Connected to ${info[LiveInfoKey.PUBLISHER]}; it offers ${offeredText(info[LiveInfoKey.CAPABILITIES] ?? [])}.`;
+    showBusy(this.#state, connecting && !info);
     this.panel.element.dataset.connected = String(Boolean(connecting && info));
     if (!info || !(info[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.RECORDING)) this.#recording.replaceChildren();
     this.#markers.hidden = !(connecting && (info?.[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.MARKERS));

@@ -39,6 +39,22 @@ export function selectionOf(object) {
 }
 
 /**
+ * @param {THREE.Object3D} root The content to look in.
+ * @param {Object} selection A selection payload, as `selectionOf` makes it.
+ * @returns {THREE.Object3D|null} The link or free object it names, or null when the
+ *   content has none.
+ */
+export function ownerNamed(root, selection) {
+  const named = root.isURDFLink || root.userData?.objectKey !== undefined ? selectionOf(root) : null;
+  if (named && Object.values(SelectionKey).every((key) => named[key] === selection[key])) return root;
+  for (const child of root.children) {
+    const found = ownerNamed(child, selection);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
  * @param {THREE.Object3D} owner A link or a free object.
  * @returns {THREE.Box3} The box around its own meshes; the links below a link are left out.
  */
@@ -179,6 +195,22 @@ export class ScenePicking {
     }
     this.#view.requestRender();
     this.#bus.publish(ViewerEvent.ENTITY_SELECTED, selection);
+  }
+
+  /**
+   * @returns {Object|null} The selection payload of the selected link or object, or null.
+   */
+  selection() {
+    return this.#selected ? selectionOf(this.#selected) : null;
+  }
+
+  /**
+   * Select the link or free object a selection payload names, as a click on it does.
+   * @param {Object} selection A selection payload, as `selectionOf` makes it.
+   */
+  selectNamed(selection) {
+    const owner = ownerNamed(this.#view.content, selection);
+    if (owner) this.select(owner);
   }
 
   /**

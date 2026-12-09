@@ -32,7 +32,9 @@ from cramera_protocol.bundle.scene import (
 from cramera_protocol.live import Capability, LiveRoute
 from cramera_protocol.live_messages import DetectedEvents, RecordingSaveRequest
 from segmind.datastructures.events import TranslationEvent
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 
 from .conftest import live_request
 
@@ -83,8 +85,10 @@ def move_milk(kitchen, publisher) -> None:
     Move the milk along the table and record a frame per step.
     """
     for step in range(FRAME_COUNT):
-        kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-            1.0 + 0.1 * step, 0.1, 0.9, reference_frame=kitchen.root
+        kitchen.milk_connection.origin = (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=1.0 + 0.1 * step, y=0.1, z=0.9, reference_frame=kitchen.root
+            )
         )
         publisher.observe_state_change()
 
@@ -189,8 +193,10 @@ def lower_milk(kitchen, recorder: DetectionRecorder) -> None:
     step.
     """
     for height in (1.3, 1.1, 0.95, 0.9, 0.9, 0.9):
-        kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-            1.0, 0.1, height, reference_frame=kitchen.root
+        kitchen.milk_connection.origin = (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=1.0, y=0.1, z=height, reference_frame=kitchen.root
+            )
         )
         recorder.tick()
 

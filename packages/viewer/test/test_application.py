@@ -5,19 +5,26 @@ The viewer's routes and its plugins.
 from __future__ import annotations
 
 import json
+import shutil
 from http import HTTPStatus
 
 import pytest
 
 from cramera.application import ViewerApplication
 from cramera.exceptions import DuplicatePlugin, InvalidPluginName
-from cramera.http.messages import Header, HttpMethod, MediaType, Request
+from cramera.http.messages import (
+    CacheDirective,
+    Header,
+    HttpMethod,
+    MediaType,
+    Request,
+)
 from cramera.http.origin import OriginPolicy
 from cramera.http.server import RequestAnswerer
 from cramera.plugins import PageEntry, PanelEntry, PluginLoader
 from cramera_protocol.browser import BrowserModule
 from cramera_protocol.bundle.files import BundleFile
-from cramera_protocol.bundle.index import SceneIndex
+from cramera_protocol.bundle.index import ReservedSceneName, SceneIndex
 from cramera_protocol.live import Capability
 from cramera_protocol.viewer import NavigationGroup, ViewerInfo, ViewerRoute
 
@@ -134,6 +141,61 @@ def test_the_page_and_its_files_are_served_last(plugged):
     assert get(plugged, "/").body == b"<!doctype html>"
     assert get(plugged, "/app.js").media_type is MediaType.JAVASCRIPT
     assert get(plugged, "/../secret").status is HTTPStatus.FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"{ViewerRoute.SCENE_FILES}cell/meshes/arm base.stl",
+        f"{ViewerRoute.SCENE_FILES}converted/{BundleFile.SCENE}",
+        f"{ViewerRoute.PLUGIN_FILES}questions/index.js",
+        ViewerRoute.LOGO,
+        "/app.js",
+    ],
+)
+def test_files_are_kept_and_revalidated(plugged, path):
+    answer = get(plugged, path)
+    assert answer.status is HTTPStatus.OK
+    assert answer.cache is CacheDirective.NO_CACHE
+    asked = Request(
+        method=HttpMethod.GET,
+        path=path,
+        headers={**HEADERS, Header.IF_NONE_MATCH: answer.headers[Header.ETAG]},
+    )
+    assert plugged.answer(asked).status is HTTPStatus.NOT_MODIFIED
+
+
+@pytest.mark.parametrize(
+    "path, status",
+    [
+        (ViewerRoute.INFO, HTTPStatus.OK),
+        (ViewerRoute.SCENES, HTTPStatus.OK),
+        (ViewerRoute.PROTOCOL_MODULE, HTTPStatus.OK),
+        (f"{ViewerRoute.PLUGIN_API}questions/topics/robots", HTTPStatus.OK),
+        (
+            f"{ViewerRoute.SCENE_FILES}{ReservedSceneName.LIVE}/{BundleFile.SCENE}",
+            HTTPStatus.OK,
+        ),
+        (
+            f"{ViewerRoute.SCENE_FILES}{ReservedSceneName.RECORDING}/meshes/arm base.stl",
+            HTTPStatus.OK,
+        ),
+        ("/", HTTPStatus.OK),
+        (f"{ViewerRoute.PLUGIN_FILES}questions/builder.html", HTTPStatus.OK),
+        (f"{ViewerRoute.SCENE_FILES}cell/missing.stl", HTTPStatus.NOT_FOUND),
+    ],
+)
+def test_pages_documents_routes_build_live_bundles_and_errors_are_never_kept(
+    plugged, scenes, path, status
+):
+    for name in ReservedSceneName:
+        shutil.copytree(
+            scenes / "local_scenes" / "cell", scenes / "local_scenes" / name
+        )
+    answer = get(plugged, path)
+    assert answer.status is status
+    assert answer.cache is CacheDirective.NO_STORE
+    assert Header.ETAG not in answer.headers
 
 
 def test_the_packaged_page_exists(answerer):

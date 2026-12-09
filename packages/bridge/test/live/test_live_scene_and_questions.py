@@ -34,7 +34,10 @@ from cramera_protocol.questions import (
 )
 from cramera_bridge.questions.presets import RobotQuestion
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Table
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+)
 from semantic_digital_twin.world_description.geometry import Box, Scale
 
 from .conftest import dataset_body, live_request
@@ -46,8 +49,10 @@ def test_the_live_bundle_is_written_once_per_model(publisher, kitchen, locations
     scene = publisher.live_scene().scene
     scene_file = locations.local_scenes / scene / BundleFile.SCENE
     written = scene_file.stat().st_mtime_ns
-    kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        2.0, 0.0, 0.9, reference_frame=kitchen.root
+    kitchen.milk_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=2.0, y=0.0, z=0.9, reference_frame=kitchen.root
+        )
     )
     assert publisher.live_scene().scene == ReservedSceneName.LIVE
     assert scene_file.stat().st_mtime_ns == written
@@ -59,8 +64,10 @@ def test_the_live_bundle_is_written_once_per_model(publisher, kitchen, locations
 def test_the_live_bundle_describes_the_free_objects_where_they_are(
     publisher, kitchen, locations
 ):
-    kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        1.5, -0.2, 0.9, yaw=0.3, reference_frame=kitchen.root
+    kitchen.milk_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=1.5, y=-0.2, z=0.9, yaw=0.3, reference_frame=kitchen.root
+        )
     )
     scene = publisher.live_scene().scene
     description = DocumentFile(locations.local_scenes / scene / BundleFile.SCENE).read(
@@ -81,23 +88,27 @@ def test_the_live_bundle_describes_the_free_objects_where_they_are(
 def test_a_new_free_object_changes_the_signature(publisher, kitchen):
     before = WorldSignature(publisher.model, None).digest()
     with kitchen.world.modify_world():
-        kitchen.world.remove_connection(kitchen.cup.parent_connection)
-        kitchen.world.remove_kinematic_structure_entity(kitchen.cup)
+        kitchen.world.remove_connection(connection=kitchen.cup.parent_connection)
+        kitchen.world.remove_kinematic_structure_entity(
+            kinematic_structure_entity=kitchen.cup
+        )
     assert WorldSignature(publisher.model, None).digest() != before
 
 
 def test_a_model_change_changes_the_signature(publisher, kitchen):
     before = WorldSignature(publisher.model, None).digest()
     with kitchen.world.modify_world():
-        kitchen.world.remove_connection(kitchen.table.parent_connection)
-        kitchen.world.remove_kinematic_structure_entity(kitchen.table)
+        kitchen.world.remove_connection(connection=kitchen.table.parent_connection)
+        kitchen.world.remove_kinematic_structure_entity(
+            kinematic_structure_entity=kitchen.table
+        )
     assert WorldSignature(publisher.model, None).digest() != before
 
 
 def test_a_body_drawn_anew_changes_the_signature(publisher, kitchen):
     before = WorldSignature(publisher.model, None).digest()
     with kitchen.world.modify_world():
-        kitchen.table.visual.shapes[0] = Box(scale=Scale(2.0, 0.6, 0.05))
+        kitchen.table.visual.shapes[0] = Box(scale=Scale(x=2.0, y=0.6, z=0.05))
     assert WorldSignature(publisher.model, None).digest() != before
 
 
@@ -115,7 +126,9 @@ def test_the_live_presets_suit_the_world(publisher):
 
 def test_a_new_annotation_adds_its_question(publisher, kitchen):
     with kitchen.world.modify_world():
-        kitchen.world.add_semantic_annotation(Table(root=kitchen.table))
+        kitchen.world.add_semantic_annotation(
+            semantic_annotation=Table(root=kitchen.table)
+        )
     texts = [preset.text for preset in publisher.presets().presets]
     assert WorldQuestion.SURFACES.value in texts
 
@@ -186,7 +199,7 @@ def test_highlights_name_objects_by_key_and_links_by_name(publisher, kitchen):
     keys = WorldHighlightKeys(publisher.current_objects)
     table = Table(root=kitchen.table)
     with kitchen.world.modify_world():
-        kitchen.world.add_semantic_annotation(table)
+        kitchen.world.add_semantic_annotation(semantic_annotation=table)
     assert keys.keys_of(kitchen.milk) == [str(kitchen.milk.id)]
     assert keys.keys_of(kitchen.table) == [str(kitchen.table.name)]
     assert keys.keys_of(table) == [str(kitchen.table.name)]
@@ -195,7 +208,7 @@ def test_highlights_name_objects_by_key_and_links_by_name(publisher, kitchen):
 
 def test_spatial_values_are_written_as_numbers(kitchen):
     value_format = SpatialValueFormat()
-    pose = HomogeneousTransformationMatrix.from_xyz_rpy(1, 2, 3)
+    pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(x=1, y=2, z=3)
     assert value_format.accepts(pose) and not value_format.accepts(3)
-    assert value_format.text(Point3(1, 2, 3)) == "(1.00, 2.00, 3.00)"
+    assert value_format.text(Point3Dimensional(1, 2, 3)) == "(1.00, 2.00, 3.00)"
     assert value_format.text(pose).startswith("(1.00, 2.00, 3.00)")

@@ -6,8 +6,11 @@ together.
 ## CRAM is reached through cramera-bridge only
 
 `packages/bridge` (`cramera_bridge`) is the only package that imports the CRAM workspace:
-`coraplex`, `semantic_digital_twin`, `giskardpy`, `krrood`, `segmind`, `robokudo`,
-`physics_simulators`, `probabilistic_model` and `random_events`. When CRAM changes,
+`coraplex`, `cramph`, `semantic_digital_twin`, `giskardpy`, `krrood` (a namespace its
+many `krrood-*` distributions share, `probabilistic_models` and `random_events`
+included), `krrood_spatial_math`, `krrood_compute_resources`, `krrood_synchronization`,
+`random_events_lib`, `segmind`, `robokudo`, `physics_simulators` and `experiments`, and
+the `probabilistic_model` and `random_events` of older checkouts. When CRAM changes,
 `cramera-bridge` is the only package that has to change with it.
 
 Every other package, the plugins included, reaches CRAM through `cramera-bridge`'s API or
@@ -34,8 +37,36 @@ through the protocol (`cramera_protocol`):
 Check a change with:
 
 ```bash
-grep -rnE --exclude-dir=build "^\s*(from|import) (coraplex|semantic_digital_twin|giskardpy|krrood|segmind|robokudo|physics_simulators|probabilistic_model|random_events)\b" packages --include=*.py | grep -v "^packages/bridge/"
+grep -rnE --exclude-dir=build "^\s*(from|import) (coraplex|cramph|semantic_digital_twin|giskardpy|krrood|krrood_spatial_math|krrood_compute_resources|krrood_synchronization|random_events_lib|segmind|robokudo|physics_simulators|experiments|probabilistic_model|random_events)\b" packages --include=*.py | grep -v "^packages/bridge/"
 ```
 
 which lists nothing. `packages/bridge/test/test_cram_boundary.py` runs the same check in
 the test suite and fails on any such import.
+
+## Changelog entries go into `changelog.d/`, never into `CHANGELOG.md`
+
+This holds for every agent, session and person opening a pull request. A branch does
+not edit `CHANGELOG.md`: when every pull request adds its entry at the top of the same
+section, every other open one conflicts there after each merge. The format job fails a
+pull request that edits `CHANGELOG.md`.
+
+- Add the entry as a file of its own, `changelog.d/<name>.<section>.md`: `<name>` a
+  short kebab-case name of the change, `<section>` one of `added`, `fixed`, `changed`
+  or `removed`. One file per section; an entry holds no heading.
+- The file holds the bullets exactly as they go into `CHANGELOG.md`, wrapped as the
+  changelog is, ending with the issue number, e.g. `(#123)`:
+
+  ```markdown
+  - **An unexpected error in a route is answered as a 500.** A route that failed with
+    anything but a viewer or protocol error closed the connection; the viewer now
+    answers `500 Internal Server Error` with the error named in the JSON body (#123).
+  ```
+
+- A branch that still edits `CHANGELOG.md`, from before this rule: move its entry into
+  `changelog.d/` and restore `CHANGELOG.md` to its base's version
+  (`git checkout $(git merge-base origin/main HEAD) -- CHANGELOG.md`).
+- Check the entries with `python scripts/fold_changelog.py --check`.
+
+After the merge, the changelog workflow (`.github/workflows/changelog.yml`) folds each
+entry into its section of the release in progress and removes its file;
+`changelog.d/README.md` has the details.

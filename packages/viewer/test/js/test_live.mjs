@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { Application, PageElements } from '../../src/cramera/web/app/application.js';
+import { BUSY_CLASS } from '../../src/cramera/web/core/busy.js';
 import { EventBus } from '../../src/cramera/web/core/event-bus.js';
+import { RequestFailed } from '../../src/cramera/web/core/viewer-api.js';
 import { liveAddressOf, sceneOf, withLive } from '../../src/cramera/web/core/scene-address.js';
 import { LiveClient, readAddressOf } from '../../src/cramera/web/live/live-client.js';
 import { LiveListener, LiveSession, PollInterval } from '../../src/cramera/web/live/live-session.js';
@@ -9,6 +12,7 @@ import { DEFAULT_LIVE_ADDRESS, LiveActions, LiveBadge, LiveBadgeState, LivePanel
 import { MarkerNamespace } from '../../src/cramera/web/scene/debug-markers.js';
 import {
   Capability,
+  CollisionChecksKey,
   DetectedEventsKey,
   LiveInfoKey,
   LiveRoute,
@@ -17,13 +21,16 @@ import {
   MarkerOverlayKey,
   MarkerTopicRequestKey,
   MarkerTopicsKey,
+  PageState,
+  PageStateAttribute,
   RecordingSaveRequestKey,
   RecordingState,
   RecordingStatusKey,
+  RobotTaskKey,
   SceneDestination,
   ViewerEvent,
 } from '../../src/cramera/web/protocol.js';
-import { FakeDocument } from './support/fake-document.mjs';
+import { FakeDocument, FakeStorage } from './support/fake-document.mjs';
 
 const INFO = {
   [LiveInfoKey.PUBLISHER]: 'cramera-bridge 1.0.0',
@@ -85,6 +92,9 @@ function recordingListener() {
     (detected) => calls.push(['events', detected]),
     (overlay) => calls.push(['markers', overlay[MarkerOverlayKey.VERSION]]),
     (topics) => calls.push(['topics', topics]),
+    undefined,
+    undefined,
+    (checks) => calls.push(['collisions', checks[CollisionChecksKey.VERSION]]),
   );
   return { calls, listener };
 }
@@ -131,6 +141,94 @@ test('a publisher that stops answering is reported as disconnected', async () =>
   await session.pollInfo();
   assert.deepEqual(disconnected, [true]);
   assert.equal(session.info, null);
+});
+
+test('a busy publisher keeps its connection and is told apart from one that is gone', async () => {
+  let answer = INFO;
+  const { client } = fakeClient({ [LiveRoute.INFO]: () => answer });
+  const bus = new EventBus();
+  const disconnected = [];
+  bus.subscribe(ViewerEvent.LIVE_DISCONNECTED, () => disconnected.push(true));
+  const busy = [];
+  const listener = new LiveListener(() => {}, () => {}, () => {}, () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, (state) => busy.push(state));
+  const session = new LiveSession(client, new ManualTimers(), bus, listener);
+  await session.pollInfo();
+  answer = new RequestFailed('/api/live/info', 504, 'The live publisher is busy');
+  await session.pollInfo();
+  assert.equal(session.busy, true);
+  assert.deepEqual(session.info, INFO);
+  assert.deepEqual(disconnected, []);
+  answer = INFO;
+  await session.pollInfo();
+  answer = new RequestFailed('/api/live/info', 503, 'No live publisher answers');
+  await session.pollInfo();
+  assert.deepEqual(busy, [true, false]);
+  assert.deepEqual(disconnected, [true]);
+  assert.equal(session.busy, false);
+});
+
+test('every read gives up in time, and one that did counts the publisher as busy', async () => {
+  const signals = [];
+  const client = {
+    read: async (route, signal) => {
+      signals.push(signal);
+      throw new DOMException('The operation timed out.', 'TimeoutError');
+    },
+  };
+  const session = new LiveSession(client, new ManualTimers(), new EventBus(), recordingListener().listener);
+  await session.pollInfo();
+  await session.pollInfo();
+  assert.equal(session.busy, true);
+  assert.equal(session.info, null);
+  assert.equal(signals.length, 2);
+  assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+});
+
+test('a session waiting for a robot task follows only a run of it', async () => {
+  const faucet = { [RobotTaskKey.ENVIRONMENT]: 'loft', [RobotTaskKey.ROBOT]: 'panda_omron', [RobotTaskKey.TASK]: 'TurnOnSinkFaucet' };
+  const drawer = { ...faucet, [RobotTaskKey.TASK]: 'OpenDrawer' };
+  let running = drawer;
+  const { client, reads } = fakeClient({
+    [LiveRoute.INFO]: () => (running === null ? new Error('refused') : { ...INFO, [LiveInfoKey.ROBOT_TASK]: running }),
+    [LiveRoute.STATE]: { [LiveStateKey.SEQUENCE_NUMBER]: 1 },
+    [LiveRoute.PLAN]: { nodes: [] },
+  });
+  const bus = new EventBus();
+  const events = [];
+  bus.subscribe(ViewerEvent.LIVE_CONNECTED, () => events.push('connected'));
+  bus.subscribe(ViewerEvent.LIVE_DISCONNECTED, () => events.push('disconnected'));
+  const others = [];
+  const calls = [];
+  const listener = new LiveListener((scene) => calls.push(['scene', scene]), () => calls.push(['state']), () => calls.push(['plan']), () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, (info) => others.push(info[LiveInfoKey.ROBOT_TASK]));
+  const session = new LiveSession(client, new ManualTimers(), bus, listener, { [RobotTaskKey.ROBOT]: 'PandaOmron', [RobotTaskKey.TASK]: 'TurnOnSinkFaucet' });
+  await session.pollInfo();
+  await session.pollPlan();
+  assert.equal(session.info, null);
+  assert.deepEqual(others, [drawer]);
+  assert.deepEqual(calls, []);
+  assert.equal(reads.includes(LiveRoute.PLAN), false);
+  running = faucet;
+  await session.pollInfo();
+  session.sceneShown();
+  await session.pollState();
+  assert.deepEqual(calls, [['scene', '__live__'], ['state']]);
+  running = drawer;
+  await session.pollInfo();
+  await session.pollState();
+  assert.deepEqual(events, ['connected', 'disconnected']);
+  assert.deepEqual(calls, [['scene', '__live__'], ['state']]);
+  running = faucet;
+  await session.pollInfo();
+  assert.deepEqual(calls.at(-1), ['scene', '__live__']);
+});
+
+test('a session waiting for a robot task does not follow a run that names none', async () => {
+  const { client } = fakeClient({ [LiveRoute.INFO]: INFO });
+  const others = [];
+  const listener = new LiveListener(() => assert.fail('no scene is shown'), () => {}, () => {}, () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, (info) => others.push(info));
+  const session = new LiveSession(client, new ManualTimers(), new EventBus(), listener, { [RobotTaskKey.ROBOT]: 'pr2' });
+  await session.pollInfo();
+  assert.deepEqual(others, [INFO]);
 });
 
 test('states apply only once the scene is shown, newest first, never an older one', async () => {
@@ -253,6 +351,34 @@ test('the markers and their topics are not read from a publisher that offers non
   assert.deepEqual(reads.filter((route) => route === LiveRoute.MARKERS || route === LiveRoute.MARKER_TOPICS), []);
 });
 
+test('the collision checks are read when a state names a version not drawn yet, and only when offered', async () => {
+  const versions = [0, 3, 3, 4];
+  let sequence = 0;
+  let version = 0;
+  const state = () => {
+    version = versions.shift();
+    return { [LiveStateKey.SEQUENCE_NUMBER]: ++sequence, [LiveStateKey.COLLISION_CHECKS_VERSION]: version };
+  };
+  const { client, reads } = fakeClient({
+    [LiveRoute.INFO]: { ...INFO, [LiveInfoKey.CAPABILITIES]: [Capability.COLLISION_CHECKS] },
+    [LiveRoute.STATE]: state,
+    [LiveRoute.COLLISION_CHECKS]: () => ({ [CollisionChecksKey.VERSION]: version, [CollisionChecksKey.PAIRS]: [], [CollisionChecksKey.CHECKS]: [] }),
+  });
+  const { calls, listener } = recordingListener();
+  const session = new LiveSession(client, new ManualTimers(), new EventBus(), listener);
+  await session.pollInfo();
+  session.sceneShown();
+  for (let poll = 0; poll < 4; poll++) await session.pollState();
+  assert.deepEqual(calls.filter(([kind]) => kind === 'collisions'), [['collisions', 0], ['collisions', 3], ['collisions', 4]]);
+  assert.equal(reads.filter((route) => route === LiveRoute.COLLISION_CHECKS).length, 3);
+  const bare = fakeClient({ [LiveRoute.INFO]: INFO, [LiveRoute.STATE]: { [LiveStateKey.SEQUENCE_NUMBER]: 1, [LiveStateKey.COLLISION_CHECKS_VERSION]: 2 } });
+  const quiet = new LiveSession(bare.client, new ManualTimers(), new EventBus(), recordingListener().listener);
+  await quiet.pollInfo();
+  quiet.sceneShown();
+  await quiet.pollState();
+  assert.deepEqual(bare.reads.filter((route) => route === LiveRoute.COLLISION_CHECKS), []);
+});
+
 test('the markers are read again once the scene is shown anew', async () => {
   let sequence = 0;
   const { client, reads } = fakeClient({
@@ -304,6 +430,18 @@ test('the Live panel connects, reports what the publisher offers, and drives the
   assert.match(notice.textContent, /Saved as my_run/);
   panel.showConnecting(false, null);
   assert.equal(recording.children.length, 0);
+});
+
+test('the Live panel shows the waiting sign until the publisher answers', () => {
+  const panel = new LivePanel(new FakeDocument(), new LiveActions(() => {}, () => {}, async () => {}, async () => {}, async () => {}));
+  const [, state] = panel.panel.element.children;
+  panel.showConnecting(true, null, 'http://127.0.0.1:9000');
+  assert.match(state.textContent, /Waiting for the publisher/);
+  assert.equal(state.classList.contains(BUSY_CLASS), true);
+  panel.showConnecting(true, INFO);
+  assert.equal(state.classList.contains(BUSY_CLASS), false);
+  panel.showConnecting(false, null);
+  assert.equal(state.classList.contains(BUSY_CLASS), false);
 });
 
 test('the Live panel chooses the marker topics read and the namespaces drawn', async () => {
@@ -370,9 +508,11 @@ test('the badge waits, shows the live run, says when it ended, and opens the Liv
   assert.equal(element.hidden, true);
   badge.show(LiveBadgeState.CONNECTING, 'http://127.0.0.1:18765');
   assert.equal(element.hidden, false);
-  assert.match(element.textContent, /Waiting for 127\.0\.0\.1:18765/);
+  assert.match(element.textContent, /^Waiting for 127\.0\.0\.1:18765/);
+  assert.equal(element.classList.contains(BUSY_CLASS), true);
   badge.show(LiveBadgeState.LIVE);
   assert.equal(element.dataset.state, LiveBadgeState.LIVE);
+  assert.equal(element.classList.contains(BUSY_CLASS), false);
   assert.match(element.textContent, /LIVE/);
   badge.show(LiveBadgeState.LOST);
   assert.match(element.textContent, /ended/);
@@ -426,4 +566,47 @@ test('a publisher that names no bundle yet is asked to bundle its world', async 
   await session.pollInfo();
   assert.deepEqual(calls, [['scene', '__live__']]);
   assert.deepEqual(reads, [LiveRoute.INFO, LiveRoute.LIVE_SCENE, LiveRoute.INFO]);
+});
+
+// %% the scene page
+
+/**
+ * The scene page's application on a fake document, with the elements it looks up by id,
+ * a viewer that never answers and a publisher that never answers.
+ * @returns {{application: Application, document: FakeDocument, line: Object}}
+ */
+function scenePage() {
+  const document = new FakeDocument();
+  const byId = new Map();
+  document.getElementById = (id) => {
+    if (!byId.has(id)) byId.set(id, document.createElement('div'));
+    return byId.get(id);
+  };
+  document.defaultView = { open() {} };
+  const elements = new PageElements(document);
+  const location = { href: 'http://localhost:8711/' };
+  const history = { replaceState: (_state, _title, address) => { location.href = String(address); } };
+  const silent = () => new Promise(() => {});
+  const api = { url: (route) => new URL(route.replace(/^\//, ''), location.href).href, sceneJson: silent };
+  const application = new Application(elements, api, location, history, silent, new ManualTimers(), new FakeStorage());
+  return { application, document, line: elements.statusLine };
+}
+
+test('disconnecting while the page waits for the publisher ends the waiting', () => {
+  const { application, document, line } = scenePage();
+  application.connectLive('http://localhost:8765');
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
+  application.disconnectLive();
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.doesNotMatch(line.textContent, /Waiting/);
+});
+
+test('disconnecting while a scene still loads leaves the line to the scene', () => {
+  const { application, document, line } = scenePage();
+  application.connectLive('http://localhost:8765');
+  application.show('cell');
+  application.disconnectLive();
+  assert.equal(line.textContent, 'Loading cell…');
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
 });

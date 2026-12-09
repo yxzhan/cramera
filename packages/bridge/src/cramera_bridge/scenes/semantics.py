@@ -241,7 +241,7 @@ class UsdPrimAnnotation(HasRootBody):
 
     def __post_init__(self) -> None:
         if self.name is None:
-            self.name = PrefixedName(self.prim_path)
+            self.name = PrefixedName(name=self.prim_path)
         super().__post_init__()
 
     def __hash__(self) -> int:

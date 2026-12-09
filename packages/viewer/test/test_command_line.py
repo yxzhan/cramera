@@ -10,8 +10,10 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import urllib.request
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -25,9 +27,11 @@ from cramera.network_key import NetworkKey
 from cramera.http.messages import HttpMethod
 from cramera.scenes import SceneSource
 from cramera.screenshot import (
+    CACHE_HOME_VARIABLE,
     BrowserKind,
     PageReport,
     Screenshot,
+    UnusableDriver,
     WebDriver,
     WebDriverKey,
 )
@@ -35,7 +39,21 @@ from cramera_protocol.events import PageReportKey, PageState
 from cramera_protocol.viewer import EnvironmentVariable, ViewerRoute
 
 from .conftest import DATASET
-from .dataset.webdriver import PNG_SIGNATURE, MimicWebDriver
+from .dataset.webdriver import (
+    CHROMEDRIVER_STATUS,
+    GECKODRIVER_STATUS,
+    PNG_SIGNATURE,
+    MimicDriverProcess,
+    MimicWebDriver,
+)
+
+BUSY_GECKODRIVER_STATUS = {
+    WebDriverKey.READY: False,
+    WebDriverKey.MESSAGE: "Session already started",
+}
+"""
+What a geckodriver answers to ``/status`` while another run uses it.
+"""
 
 
 def test_the_configuration_defaults_to_a_local_viewer(locations):
@@ -251,6 +269,91 @@ def test_the_command_writes_the_report_and_exits_by_the_page_state(
     assert report[PageReportKey.BROWSER] == BrowserKind.CHROME
 
 
+def test_the_command_writes_the_report_when_the_driver_refuses_to_stop(
+    tmp_path, monkeypatch, caplog
+):
+    mimic = MimicWebDriver(states=[PageState.READY])
+    port = mimic.start()
+
+    def start(driver: WebDriver) -> WebDriver:
+        driver.port = port
+        driver.process = MimicDriverProcess(refuses_signals=True)
+        return driver
+
+    monkeypatch.setattr(WebDriver, "start", start)
+    monkeypatch.setattr(Screenshot, "settle", 0)
+    report_file = tmp_path / "report.json"
+    with caplog.at_level(logging.WARNING, logger=screenshot.__name__):
+        code = screenshot.main(
+            [
+                "http://localhost/",
+                str(tmp_path / "s.png"),
+                "--browser",
+                BrowserKind.FIREFOX,
+                "--report",
+                str(report_file),
+            ]
+        )
+    mimic.stop()
+    assert code == 0
+    assert json.loads(report_file.read_text())[PageReportKey.STATE] == PageState.READY
+    assert f"port {port}; later runs use it" in caplog.text
+
+
+def test_a_later_command_uses_the_driver_an_earlier_one_could_not_stop(
+    tmp_path, monkeypatch
+):
+    mimic = MimicWebDriver(states=[PageState.READY])
+    left = WebDriver(BrowserKind.FIREFOX, port=mimic.start())
+    left.process = MimicDriverProcess(refuses_signals=True)
+    left.stop()
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(Screenshot, "settle", 0)
+    code = screenshot.main(
+        ["http://localhost/", str(tmp_path / "s.png"), "--browser", BrowserKind.FIREFOX]
+    )
+    mimic.stop()
+    assert code == 0
+    assert mimic.calls()[f"{HttpMethod.POST} /session"] == 1
+
+
+def test_the_command_uses_a_running_driver_and_leaves_it_running(tmp_path, monkeypatch):
+    mimic = MimicWebDriver(
+        states=[PageState.READY], driver_status=dict(CHROMEDRIVER_STATUS)
+    )
+    port = mimic.start()
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(Screenshot, "settle", 0)
+    report_file = tmp_path / "report.json"
+    code = screenshot.main(
+        [
+            "http://localhost/",
+            str(tmp_path / "s.png"),
+            "--driver-port",
+            str(port),
+            "--report",
+            str(report_file),
+        ]
+    )
+    assert code == 0
+    assert report_file.exists()
+    assert WebDriver(BrowserKind.CHROME, port=port).is_listening()
+    mimic.stop()
+
+
+def test_the_command_refuses_a_driver_port_of_another_browser(tmp_path, capsys):
+    mimic = MimicWebDriver(states=[PageState.READY])
+    port = mimic.start()
+    with pytest.raises(SystemExit) as exit_:
+        screenshot.main(
+            ["http://localhost/", str(tmp_path / "s.png"), "--driver-port", str(port)]
+        )
+    mimic.stop()
+    assert exit_.value.code == 2
+    assert f"port {port} has geckodriver, not chromedriver" in capsys.readouterr().err
+    assert f"{HttpMethod.POST} /session" not in mimic.calls()
+
+
 def test_a_missing_driver_program_is_reported(monkeypatch):
     monkeypatch.setenv("PATH", "")
     with pytest.raises(FileNotFoundError):
@@ -275,6 +378,135 @@ def test_a_driver_program_is_started_and_stopped(tmp_path, monkeypatch):
     assert process.returncode is not None
     assert driver.process is None
     driver.stop()
+
+
+def test_a_stopped_driver_is_terminated_and_waited_for():
+    process = MimicDriverProcess()
+    driver = WebDriver(BrowserKind.CHROME)
+    driver.process = process
+    driver.stop()
+    assert process.calls == ["terminate", "wait"]
+    assert driver.process is None
+
+
+def test_a_driver_that_ignores_termination_is_killed():
+    process = MimicDriverProcess(ignores_termination=True)
+    driver = WebDriver(BrowserKind.CHROME)
+    driver.process = process
+    driver.stop()
+    assert process.calls == ["terminate", "wait", "kill", "wait"]
+    assert driver.process is None
+
+
+def test_a_driver_that_refuses_signals_is_left_running_and_remembered(caplog):
+    process = MimicDriverProcess(refuses_signals=True)
+    driver = WebDriver(BrowserKind.FIREFOX, port=4444)
+    driver.remember_left_ports([4444, 1234])
+    driver.process = process
+    with caplog.at_level(logging.WARNING, logger=screenshot.__name__):
+        driver.stop()
+    assert process.calls == ["terminate"]
+    assert driver.process is None
+    assert driver.left_ports() == [1234, 4444]
+    assert BrowserKind.FIREFOX.driver_program() in caplog.text
+    assert str(process.pid) in caplog.text
+    assert "port 4444; later runs use it instead of starting another" in caplog.text
+    assert str(driver.left_ports_file()) in caplog.text
+    driver.stop()
+    assert process.calls == ["terminate"]
+
+
+def test_a_driver_left_running_that_cannot_be_remembered_is_named_by_its_port(
+    tmp_path, monkeypatch, caplog
+):
+    not_a_directory = tmp_path / "cache"
+    not_a_directory.write_text("")
+    monkeypatch.setenv(CACHE_HOME_VARIABLE, str(not_a_directory))
+    driver = WebDriver(BrowserKind.FIREFOX, port=4444)
+    driver.process = MimicDriverProcess(refuses_signals=True)
+    with caplog.at_level(logging.WARNING, logger=screenshot.__name__):
+        driver.stop()
+    assert "use it again with --driver-port 4444" in caplog.text
+
+
+def test_a_free_driver_left_running_is_used_and_those_gone_are_forgotten(
+    monkeypatch,
+):
+    busy = MimicWebDriver(
+        states=[PageState.READY], driver_status=dict(BUSY_GECKODRIVER_STATUS)
+    )
+    chrome = MimicWebDriver(
+        states=[PageState.READY], driver_status=dict(CHROMEDRIVER_STATUS)
+    )
+    free = MimicWebDriver(states=[PageState.READY])
+    gone, busy_port, chrome_port, free_port = (
+        WebDriver.free_port(),
+        busy.start(),
+        chrome.start(),
+        free.start(),
+    )
+    WebDriver(BrowserKind.FIREFOX).remember_left_ports(
+        [gone, busy_port, chrome_port, free_port]
+    )
+    monkeypatch.setenv("PATH", "")
+    with WebDriver(BrowserKind.FIREFOX) as driver:
+        assert driver.port == free_port
+        assert driver.process is None
+    for mimic in (busy, chrome, free):
+        mimic.stop()
+    assert driver.left_ports() == [busy_port, free_port]
+
+
+def test_a_busy_driver_left_running_is_kept_but_not_used(monkeypatch):
+    busy = MimicWebDriver(
+        states=[PageState.READY], driver_status=dict(BUSY_GECKODRIVER_STATUS)
+    )
+    port = busy.start()
+    WebDriver(BrowserKind.FIREFOX).remember_left_ports([port])
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(FileNotFoundError):
+        WebDriver(BrowserKind.FIREFOX).start()
+    busy.stop()
+    assert WebDriver(BrowserKind.FIREFOX).left_ports() == [port]
+
+
+def test_a_driver_already_listening_on_the_port_is_used_and_not_stopped(monkeypatch):
+    mimic = MimicWebDriver(states=[PageState.READY])
+    port = mimic.start()
+    monkeypatch.setenv("PATH", "")
+    with WebDriver(BrowserKind.FIREFOX, port=port) as driver:
+        assert driver.process is None
+    assert driver.is_listening()
+    mimic.stop()
+
+
+@pytest.mark.parametrize(
+    "driver_status, kind, refusal",
+    [
+        (GECKODRIVER_STATUS, BrowserKind.CHROME, "has geckodriver, not chromedriver"),
+        (CHROMEDRIVER_STATUS, BrowserKind.FIREFOX, "has chromedriver, not geckodriver"),
+        (BUSY_GECKODRIVER_STATUS, BrowserKind.FIREFOX, "busy: Session already started"),
+    ],
+)
+def test_a_driver_on_the_given_port_must_be_a_free_one_of_the_browser(
+    driver_status, kind, refusal
+):
+    mimic = MimicWebDriver(states=[PageState.READY], driver_status=dict(driver_status))
+    port = mimic.start()
+    with pytest.raises(UnusableDriver, match=refusal):
+        WebDriver(kind, port=port).start()
+    mimic.stop()
+    assert f"{HttpMethod.POST} /session" not in mimic.calls()
+
+
+def test_a_program_on_the_given_port_that_is_no_webdriver_is_refused():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    with pytest.raises(UnusableDriver, match=f"nothing on port {port} answers"):
+        WebDriver(BrowserKind.FIREFOX, port=port).start()
+    server.shutdown()
+    server.server_close()
 
 
 def test_a_driver_that_never_listens_times_out(tmp_path):

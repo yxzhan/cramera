@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cramera-stored-runs"
+version = "1.0.0"
+description = "Offer the runs a project stored in a database in the cramera scene picker, each replayed into a bundle when it is first opened."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Vanessa Hassouna" }]
+dependencies = ["cramera==1.0.0", "cramera-protocol==1.0.0", "typing_extensions>=4.8"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent"]
+
+[project.optional-dependencies]
+# Listing and replaying runs needs cramera-bridge's stored runs and the CRAM workspace,
+# which comes from the CRAM workspace and is not installable from an index.
+bridge = ["cramera-bridge==1.0.0"]
+
+[project.entry-points."cramera.plugins"]
+stored-runs = "cramera_stored_runs.plugin:StoredRunsPlugin"
+
+[project.urls]
+Source = "https://github.com/AICOR-Solutions/cramera"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cramera_stored_runs = ["web/*"]

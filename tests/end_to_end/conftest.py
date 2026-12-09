@@ -78,13 +78,12 @@ if not all(importlib.util.find_spec(module) for module in STACK_MODULES):
 @dataclass(frozen=True)
 class CoraplexResources:
     """
-    The worlds, objects and demos of the installed coraplex.
+    The demos of the installed coraplex.
     """
 
     root: Path
     """
-    The coraplex directory of the CRAM workspace, which holds ``resources`` and
-    ``demos``.
+    The coraplex directory of the CRAM workspace, which holds ``demos``.
     """
 
     @classmethod
@@ -95,13 +94,6 @@ class CoraplexResources:
         import coraplex
 
         return cls(Path(coraplex.__file__).resolve().parents[2])
-
-    def world(self, name: str) -> Path:
-        """
-        :param name: A world's file name, such as ``apartment.urdf``.
-        :return: The world's URDF.
-        """
-        return self.root / "resources" / "worlds" / name
 
     def demo(self, name: str) -> Path:
         """
@@ -114,9 +106,33 @@ class CoraplexResources:
 @pytest.fixture(scope="session")
 def coraplex_resources() -> CoraplexResources:
     """
-    :return: The worlds, objects and demos of the installed coraplex.
+    :return: The demos of the installed coraplex.
     """
     return CoraplexResources.installed()
+
+
+APARTMENT_PACKAGE = "iai_apartment"
+"""
+The ROS package of iai_maps that holds the apartment, where CRAM reads it from.
+"""
+
+
+@pytest.fixture(scope="session")
+def apartment_urdf() -> Path:
+    """
+    :return: The apartment's URDF, as CRAM's own demos load it; the scenario is skipped
+        where its ROS package is not built.
+    """
+    from ament_index_python.packages import (
+        PackageNotFoundError,
+        get_package_share_directory,
+    )
+
+    try:
+        share = Path(get_package_share_directory(APARTMENT_PACKAGE))
+    except PackageNotFoundError:
+        pytest.skip(f"the ROS package {APARTMENT_PACKAGE} is not built")
+    return share / "urdf" / "apartment.urdf"
 
 
 # %% HTTP

@@ -18,7 +18,7 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.robots.robot_parts import Arm, EndEffector, Torso
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Tool
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world_description.world_entity import Body
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ class WaveAction(Gesture):
     What it says.
     """
 
-    toward: Optional[Pose] = None
+    toward: Optional[Pose3Dimensional] = None
     """
     Where it waves to.
     """
@@ -137,7 +137,7 @@ class HandOverAction(SequentialAction):
     Hand an object over with a tool.
     """
 
-    target_location: Pose | Iterable[Pose]
+    target_location: Pose3Dimensional | Iterable[Pose3Dimensional]
     """
     Where the object goes.
     """
@@ -172,7 +172,7 @@ class PointAction(SequentialAction):
     Point somewhere with a hand, acting on no object.
     """
 
-    target_location: Pose
+    target_location: Pose3Dimensional
     """
     Where to point.
     """

@@ -4,6 +4,8 @@ Copying mesh files and the files they reference into a bundle.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from cramera_bridge.exceptions import PathOutsideBundle
@@ -41,6 +43,23 @@ def test_a_file_without_a_mesh_suffix_is_no_mesh():
 def test_the_material_library_of_an_obj_is_found():
     assert MaterialLibrary.companion_of(CUP_MESH) == MESHES / "cup.mtl"
     assert MaterialLibrary.declared_by(MESHES / "cup.mtl") == []
+
+
+def test_a_mesh_is_read_for_its_material_libraries_once_per_version(
+    tmp_path, monkeypatch
+):
+    mesh = tmp_path / "part.obj"
+    mesh.write_text("mtllib first.mtl\n")
+    reads = []
+    read_bytes = Path.read_bytes
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda path: reads.append(path) or read_bytes(path)
+    )
+    declared = [MaterialLibrary.declared_by(mesh) for _ in range(2)]
+    mesh.write_text("mtllib the_second.mtl\n")
+    declared.append(MaterialLibrary.declared_by(mesh))
+    assert declared == [["first.mtl"], ["first.mtl"], ["the_second.mtl"]]
+    assert reads == [mesh, mesh]
 
 
 # %% copying

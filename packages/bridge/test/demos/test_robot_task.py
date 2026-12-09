@@ -5,11 +5,12 @@ Robot task demos: running, measuring, saving and publishing a task.
 from __future__ import annotations
 
 import shutil
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from typing_extensions import List
 
 from cramera.locations import DataLocations
 from cramera_bridge.database.native_plans import NativePlans
@@ -32,12 +33,15 @@ from cramera_protocol.bundle.files import BundleFile, ScenesDirectoryFile
 from cramera_protocol.bundle.index import InvalidSceneName, SceneIndex
 from cramera_protocol.bundle.scene import Camera, SceneDescription
 from cramera_protocol.geometry import Vector3
+from cramera_protocol.live import LiveInfo
+from cramera_protocol.robot_task import RobotTask
 from cramera_protocol.viewer import EnvironmentVariable
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.robots.pr2 import PR2
 
 from cramera_bridge.robot_task import NAME_PART_SEPARATOR, TaskArgument, TaskCommand
+from cramera_bridge.visualization import LiveVisualization
 
 from ..dataset.bundles import ANNOTATED_BUNDLE
 from ..dataset.demos import RaisedThenMovedTorsoDemo, TorsoDemo, TorsoMeasurement
@@ -305,6 +309,58 @@ def test_a_bundle_demo_records_with_its_environments_appearance(
     assert (
         locations.local_scenes / saved.scene / scene.rendering.environment
     ).is_file()
+
+
+@dataclass
+class InformedTorsoDemo(TorsoDemo):
+    """
+    The torso task, keeping what its publisher said about itself once it started.
+    """
+
+    informed: List[LiveInfo] = field(default_factory=list)
+    """
+    The publisher's information, once it started.
+    """
+
+    def on_live_started(self, visualization: LiveVisualization) -> None:
+        self.informed.append(visualization.publisher.info())
+
+
+def test_a_bundle_demo_names_its_robot_task_while_running_and_saved(
+    environment_bundle, locations, tmp_path
+):
+    demo = InformedTorsoDemo.in_environment_bundle(
+        environment_bundle,
+        RobotSpecification(semantic_annotation_type=PR2),
+        ROBOT_NAME,
+        TASK_IDENTIFIER,
+        TASK,
+        locations=locations,
+        port=0,
+    )
+    robot_task = RobotTask(
+        environment=environment_bundle.name, robot=ROBOT_NAME, task=TASK_IDENTIFIER
+    )
+    assert demo.robot_task == robot_task
+    saved = demo.run()
+    assert [info.robot_task for info in demo.informed] == [robot_task]
+    scene = DocumentFile(locations.local_scenes / saved.scene / BundleFile.SCENE).read(
+        SceneDescription
+    )
+    assert scene.robot_task == robot_task
+    assert scene.recorded_at is not None
+    demo.publish(tmp_path / "published")
+    for directory in (locations.local_scenes, tmp_path / "published"):
+        entry = (
+            DocumentFile(directory / ScenesDirectoryFile.INDEX)
+            .read(SceneIndex)
+            .entry(saved.scene)
+        )
+        assert (entry.robot_task, entry.recorded_at) == (robot_task, scene.recorded_at)
+
+
+def test_a_demo_named_freely_names_no_robot_task(locations):
+    assert torso_demo(locations).robot_task is None
 
 
 def test_a_bundle_holding_a_robot_is_no_environment(locations):

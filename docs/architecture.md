@@ -26,10 +26,12 @@ through a plugin.
 | `cramera-protocol` | `cramera_protocol` | standard library, `typing_extensions` | Scene bundle files, scene index, live messages, HTTP routes, capabilities, protocol version. The single definition both Python and the browser read. |
 | `cramera` | `cramera` | `cramera-protocol` | The viewer: HTTP server, scene catalog, plugin loading, the browser application, screenshots. Installs and runs without CRAM. |
 | `cramera-usd` | `cramera_usd` | `cramera-protocol`, `usd-core`, `numpy` | Converting a USD stage into a scene bundle, the export gate, the robot separation audit. |
-| `cramera-bridge` | `cramera_bridge` | `cramera`, CRAM packages | The only package that imports the CRAM workspace: live publishing from a running plan, recording into bundles (with the class of each entity and the world's semantic annotations, which `cramera-record-classes` adds to bundles recorded before, and the events segmind detected, `cramera_bridge.detections`), demo onboarding, task demos, the question engine (`cramera_bridge.questions`: queries in the entity query language about a live world or a recorded scene, presets, plain-language matching, graph views, `cramera-record-answers`), and the plan builder's CRAM side (`cramera_bridge.plans`: the catalog of robots, objects, surfaces and native actions, and the demo a generated plan runs). |
+| `cramera-bridge` | `cramera_bridge` | `cramera`, CRAM packages | The only package that imports the CRAM workspace: live publishing from a running plan, recording into bundles (with the class of each entity and the world's semantic annotations, which `cramera-record-classes` adds to bundles recorded before, and the events segmind detected, `cramera_bridge.detections`), demo onboarding, task demos, replaying runs a project stored in a database of its own into bundles (`cramera_bridge.stored_runs`: the project registers a source under the entry-point group `cramera.stored_runs` that builds the world and hands over its degrees of freedom's positions over time, `cramera-replay-run`), the question engine (`cramera_bridge.questions`: queries in the entity query language about a live world or a recorded scene, presets, plain-language matching, graph views, `cramera-record-answers`), and the plan builder's CRAM side (`cramera_bridge.plans`: the catalog of robots, objects, surfaces and native actions, and the demo a generated plan runs). |
 | `cramera-questions` | `cramera_questions` | `cramera`; `cramera-bridge` optionally | The questions plugin of the viewer: its browser module and its routes over recorded scenes, which hand each request to `cramera_bridge.questions.scenes` and answer with the protocol documents it returns. Without `cramera-bridge` and krrood the routes answer what is missing and the browser module shows the bundles' recorded answers. |
 | `cramera-offline` | `cramera_offline` | `cramera` | The storyboard and bundle check routes, `cramera-check-bundle`, and `cramera-offline`, which prepares, checks, serves (optionally from a network namespace without routes) and exports a presentation of recorded bundles. |
 | `cramera-scene-runs` | `cramera_scene_runs` | `cramera` | The Runs panel: starts the runs a server's catalog file (`CRAMERA_SCENE_RUNS`) offers as processes of their own, one at a time, stops them with their process group, and says whether each recorded; its start and stop are routes other devices may use behind the proxy. It imports nothing of CRAM: a run is a command. |
+| `cramera-shared-sim` | `cramera_shared_sim` | `cramera` | The Shared Sim page: a MuJoCo world in the browser shared by everyone connected, published on its own, in a frame under the top bar. Browser files only, no routes. |
+| `cramera-stored-runs` | `cramera_stored_runs` | `cramera`; `cramera-bridge` optionally | Offers the runs of the databases `CRAMERA_STORED_RUNS` names in the scene picker, through `cramera_bridge.stored_runs.library`, whose documents (`cramera_protocol.stored_runs`) its routes answer with; a run is replayed into its bundle in a thread of the plugin, one at a time, when first chosen. Its browser module hands the picker `SceneOffer`s (`core/scene-offers.js`): scenes a plugin makes when first opened, which the picker offers after the saved bundles until the scenes index holds them. Without `cramera-bridge` and the CRAM workspace its routes answer what is missing. |
 | `cramera-plan-builder` | `cramera_plan_builder` | `cramera`; `cramera-bridge` optionally | The Plan View panel and the builder page: the panel shows a replayed recording's plan as step cards with every recorded parameter and constraint; the page composes a robot plan by drag and drop from the native actions `cramera-bridge` discovers in the CRAM workspace, each step's form built from its action's fields, places its robots, objects and targets over an environment bundle, compiles constraints written in plain language into live monitors, and generates, writes and runs the plan's demo, which `cramera-bridge` performs, as an owned child process. It imports nothing of the CRAM workspace: the catalog arrives as protocol documents and the demo carries its plan as a `DemoDocument`. Without the CRAM workspace its catalog names the missing modules. |
 | The other plugins | ... | `cramera`, and what the plugin itself needs | One self-contained feature each: its Python routes, its browser module, its assets. |
 
@@ -97,6 +99,14 @@ outside the class: dataclasses with a `from_json` classmethod.
 - A `ViewerServer` owns one `ThreadingHTTPServer` and stops it when its context
   ends. Routes are `Route` objects collected by a `Router`; plugins contribute routes
   of their own.
+- A file the viewer serves, such as a bundle's mesh, a browser module, a plugin's
+  browser file or the logo, carries its version as an `ETag` (its modification time
+  and size) with `Cache-Control: no-cache`: the browser keeps it and asks again with
+  the version, and gets `304 Not Modified` while the file is the same, so a page
+  opened again loads its scene from the cache. Pages are sent with `no-store`, so the
+  browser never brings back from its back-forward cache a page that disposed itself
+  as it was left; so are documents a route builds, the live relay's answers and the
+  files of the reserved bundles, which the publisher writes while they are shown.
 - Every request passes an `OriginPolicy`. The server binds to `127.0.0.1` by default
   and answers only requests whose origin is the local machine. With `--lan` it binds
   to every address and also answers requests addressed to the address they arrived
@@ -109,7 +119,8 @@ outside the class: dataclasses with a `from_json` classmethod.
   and the changes the page makes, each with who may make it (`RELAYED_CHANGES`).
   Stopping, saving and discarding the recording and executing a resolution stay with
   this machine; stepping through the queries is also offered behind the proxy. A
-  publisher that does not answer is a 503.
+  publisher that does not answer is a 503, one that took the request but did not
+  answer within 30 s is busy, a 504, and the page keeps its connection to it.
 - `cramera connect user@server [--container NAME]` reaches a viewer on another machine
   through the user's `ssh`: one shared connection (`-M -S`), the viewer's port forwarded
   with `-L`, or, for a container, every browser connection carried by its own

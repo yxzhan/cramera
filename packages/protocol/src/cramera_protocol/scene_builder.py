@@ -90,6 +90,12 @@ class SceneBuilderRoute(StrEnum):
     samples/<root>/<path>``.
     """
 
+    MODELS = "models/"
+    """
+    The prefix model files are uploaded to: ``models/<format>``, the model named by
+    :attr:`ModelUploadParameter.NAME`.
+    """
+
 
 class TemplateParameter(StrEnum):
     """
@@ -99,6 +105,18 @@ class TemplateParameter(StrEnum):
     SCENE = "scene"
     """
     The name of the bundle the draft starts from.
+    """
+
+
+class ModelUploadParameter(StrEnum):
+    """
+    The query parameters of :attr:`SceneBuilderRoute.MODELS`.
+    """
+
+    NAME = "name"
+    """
+    The name the library lists the model by, the uploaded file's name without its
+    suffix.
     """
 
 
@@ -196,6 +214,12 @@ class ReservedResourceRoot(StrEnum):
     The uploaded point clouds.
     """
 
+    MODELS = "models"
+    """
+    The uploaded models, each written as a URDF with its meshes in a directory of its
+    own.
+    """
+
     PRIMITIVES = "primitives"
     """
     The primitive shapes, ``primitives/<shape>``, which no directory holds.
@@ -270,6 +294,45 @@ class PointCloudFormat(StrEnum):
     PCD = "pcd"
     """
     Point Cloud Library files, ASCII or uncompressed binary.
+    """
+
+    def suffix(self) -> str:
+        """
+        :return: The suffix files of this format carry.
+        """
+        return f".{self.value}"
+
+
+class ModelFormat(StrEnum):
+    """
+    The model file formats the scene builder reads with the world's parsers when they
+    are uploaded: the parsed world is kept as a URDF with its meshes.
+    """
+
+    URDF = "urdf"
+    """
+    A URDF model; the meshes it references are found on the server, by ``package://`` or
+    by a path.
+    """
+
+    USD = "usd"
+    """
+    A USD stage in either encoding.
+    """
+
+    USDA = "usda"
+    """
+    A USD stage as text.
+    """
+
+    USDC = "usdc"
+    """
+    A binary USD stage.
+    """
+
+    USDZ = "usdz"
+    """
+    A USD stage packed with its assets.
     """
 
     def suffix(self) -> str:
@@ -939,6 +1002,11 @@ class LimitsKey(StrEnum):
     How large an uploaded scan file is at most.
     """
 
+    MAXIMUM_MODEL_BYTES = "maximumModelBytes"
+    """
+    How large an uploaded model file is at most.
+    """
+
     MAXIMUM_POINTS = "maximumPoints"
     """
     How many points an uploaded point cloud declares at most.
@@ -1059,6 +1127,14 @@ class SceneBuilderLimits(JsonDocument):
     """
     How large an uploaded scan file is at most, in bytes; the upload is streamed to a
     temporary file, so this bounds the disk it takes, not the memory.
+    """
+
+    maximum_model_bytes: int = document_field(
+        LimitsKey.MAXIMUM_MODEL_BYTES, default=1 * GIBIBYTE
+    )
+    """
+    How large an uploaded model file is at most, in bytes; like a scan, the upload is
+    streamed to a temporary file.
     """
 
     maximum_points: int = document_field(LimitsKey.MAXIMUM_POINTS, default=2_000_000)

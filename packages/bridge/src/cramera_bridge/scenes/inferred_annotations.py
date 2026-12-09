@@ -48,7 +48,7 @@ class InferredAnnotations:
         environment = list(environment)
         bodies = {body.id for body in environment}
         with self.colliding_as_drawn(environment):
-            inferred = WorldReasoner(self.world).infer_semantic_annotations()
+            inferred = WorldReasoner(world=self.world).infer_semantic_annotations()
         kept: List[SemanticAnnotation] = []
         with self.world.modify_world():
             for annotation in inferred:
@@ -56,10 +56,12 @@ class InferredAnnotations:
                     kept.append(annotation)
                     continue
                 if annotation.root.id not in bodies:
-                    self.world.remove_semantic_annotation(annotation)
+                    self.world.remove_semantic_annotation(
+                        semantic_annotation=annotation
+                    )
                     continue
                 annotation.name = PrefixedName(
-                    annotation.root.name.name, annotation.name.prefix
+                    name=annotation.root.name.name, prefix=annotation.name.prefix
                 )
                 kept.append(annotation)
         return kept

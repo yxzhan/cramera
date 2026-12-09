@@ -16,6 +16,7 @@ export const BuilderAction = Object.freeze({
   EXPORT: 'export',
   IMPORT: 'import',
   UPLOAD: 'upload',
+  UPLOAD_MODEL: 'upload-model',
   UNDO: 'undo',
   REDO: 'redo',
   RENAME_DRAFT: 'rename-draft',

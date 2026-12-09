@@ -34,6 +34,11 @@ class BundleFile(StrEnum):
     The queries a recorded run asked, which the viewer steps through in its replay.
     """
 
+    COLLISION_CHECKS = "collision_checks.json"
+    """
+    The collision checks of a recorded run, which the viewer draws with every frame.
+    """
+
     ENVIRONMENT = "environment.urdf"
     """
     The links and joints of a converted stage.

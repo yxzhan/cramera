@@ -32,6 +32,7 @@ import {
   StepConstraintKey,
   ViewerEvent,
 } from 'cramera-viewer/protocol.js';
+import { BUSY_CLASS, PROGRESS_PROPERTY } from 'cramera-viewer/core/busy.js';
 import { EventBus } from 'cramera-viewer/core/event-bus.js';
 import { PanelHost } from 'cramera-viewer/panels/panel-host.js';
 import { BuilderEnvironment, BuilderPage, ROBOT_MODEL_KEY, URDF_FOLDER_KEY, loadedMessage } from '../../src/cramera_plan_builder/web/builder/builder-page.js';
@@ -218,10 +219,13 @@ class FakeScene {
     this.mode = TransformMode.MOVE;
     this.framed = 0;
     this.disposed = false;
+    this.holding = null;
   }
 
-  async showEnvironment(name) {
+  async showEnvironment(name, onProgress = () => {}) {
     this.environments.push(name);
+    if (name) onProgress(1, 2);
+    await this.holding;
   }
 
   show(state, live) {
@@ -273,12 +277,11 @@ class FakeTimer {
 }
 
 /**
- * Open the page, by default adding one robot as the person would.
+ * Build the page without starting it.
  * @param {string} query The page's query.
  * @param {function(Object): void} prepare Prepares the fake API and storage.
- * @param {{robot: boolean}} options Whether to add a robot once the page started.
  */
-async function openPage(query = '', prepare = () => {}, { robot = true } = {}) {
+function newPage(query = '', prepare = () => {}) {
   const document = new FakeDocument();
   const api = new FakeApi();
   const live = new FakeLive();
@@ -298,13 +301,26 @@ async function openPage(query = '', prepare = () => {}, { robot = true } = {}) {
   const root = document.createElement('div');
   document.body.append(root);
   const page = new BuilderPage(root, environment);
-  await page.start();
-  await settled();
-  if (robot) byAction(root, PlanAction.ADD_ROBOT)[0]?.click();
   return { document, api, live, timer, storage, root, page, scene: () => scene };
 }
 
+/**
+ * Open the page, by default adding one robot as the person would.
+ * @param {string} query The page's query.
+ * @param {function(Object): void} prepare Prepares the fake API and storage.
+ * @param {{robot: boolean}} options Whether to add a robot once the page started.
+ */
+async function openPage(query = '', prepare = () => {}, { robot = true } = {}) {
+  const opened = newPage(query, prepare);
+  await opened.page.start();
+  await settled();
+  if (robot) byAction(opened.root, PlanAction.ADD_ROBOT)[0]?.click();
+  return opened;
+}
+
 const message = (root) => root.findAll((element) => element.className === 'message')[0].textContent;
+const statusLine = (root) => root.findAll((element) => element.className === 'status-line')[0];
+const runState = (root) => root.findAll((element) => element.className === 'run-state')[0];
 const block = (root, action) => root.findAll((element) => element.dataset.action === PlanAction.ADD_STEP && element.dataset.name === action)[0];
 const parameter = (root, field) => byAction(root, PlanAction.STEP_PARAMETER).find((element) => element.dataset.field === field);
 const steps = (root) => root.findAll((element) => element.dataset.step !== undefined);
@@ -329,6 +345,90 @@ test('the page starts a plan in the first environment and is ready', async () =>
   assert.deepEqual(scene().environments, [page.state.field(PlanKey.ENVIRONMENT)]);
   assert.equal(byAction(root, PlanAction.ADD_STEP).length, page.state.offeredActions(page.state.activeRobot()).length);
   assert.equal(timer.callbacks.size, 1);
+});
+
+test('while the catalog loads the page shows only its status line, with the waiting sign', async () => {
+  let answer;
+  const { root, page, document } = newPage('', ({ api }) => {
+    const catalog = api.catalog();
+    api.catalog = () => catalog.then((loaded) => new Promise((resolve) => { answer = () => resolve(loaded); }));
+  });
+  const started = page.start();
+  const [line] = root.children;
+  assert.equal(root.children.length, 1);
+  assert.equal(line.className, 'status-line');
+  assert.equal(line.textContent, 'Loading the catalog…');
+  assert.equal(line.classList.contains(BUSY_CLASS), true);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
+  await settled();
+  answer();
+  await started;
+  await settled();
+  assert.notEqual(root.children[0], line);
+  assert.equal(statusLine(root), line);
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
+});
+
+test('a catalog that cannot be loaded is said in the status line, without the waiting sign', async () => {
+  const { root, page, document } = newPage('', ({ api }) => {
+    api.catalog = async () => { throw new Error('The viewer does not answer.'); };
+  });
+  await page.start();
+  const [line] = root.children;
+  assert.match(line.textContent, /does not answer/);
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.FAILED);
+});
+
+test('a page that fails after the catalog arrived says so in its status line, without the waiting sign', async () => {
+  const { root, page, document } = newPage('', ({ api }) => {
+    delete api.catalogAnswer[PlanBuilderCatalogKey.ENVIRONMENTS];
+  });
+  await page.start().catch((error) => page.fail(error.message));
+  const line = statusLine(root);
+  assert.equal(root.findAll((element) => element.className === 'status-line').length, 1);
+  assert.match(line.textContent, /^The plan builder could not start: /);
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.FAILED);
+});
+
+test('an environment loads into the 3D view with the waiting sign and how many files arrived', async () => {
+  const { root, page, scene, document } = await openPage();
+  const ready = statusLine(root).textContent;
+  let release;
+  scene().holding = new Promise((resolve) => { release = resolve; });
+  await page.loadEnvironment('/home/vee/worlds/kitchen.urdf');
+  const line = statusLine(root);
+  assert.equal(line.textContent, 'Loading kitchen: 1 of 2 files');
+  assert.equal(line.classList.contains(BUSY_CLASS), true);
+  assert.equal(line.style.getPropertyValue(PROGRESS_PROPERTY), '0.500');
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
+  release();
+  await settled();
+  assert.equal(line.textContent, ready);
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
+});
+
+test('an environment replaced while it still loads leaves the status line to the newer one', async () => {
+  const { root, page, scene, document } = await openPage();
+  let releaseKitchen;
+  scene().holding = new Promise((resolve) => { releaseKitchen = resolve; });
+  await page.loadEnvironment('/home/vee/worlds/kitchen.urdf');
+  let releaseApartment;
+  scene().holding = new Promise((resolve) => { releaseApartment = resolve; });
+  await page.loadEnvironment('/home/vee/worlds/apartment.urdf');
+  releaseKitchen();
+  await settled();
+  const line = statusLine(root);
+  assert.equal(line.textContent, 'Loading apartment: 1 of 2 files');
+  assert.equal(line.classList.contains(BUSY_CLASS), true);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.LOADING);
+  releaseApartment();
+  await settled();
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+  assert.equal(document.documentElement.dataset[PageStateAttribute.STATE], PageState.READY);
 });
 
 test('the page starts in the environment its query names, with the last robot model', async () => {
@@ -590,6 +690,16 @@ test('a URDF loaded from its path is offered and becomes the environment', async
   assert.equal(message(root), 'Loaded apartment.');
 });
 
+test('loading a URDF shows the waiting sign until it is offered', async () => {
+  const { root, page } = await openPage();
+  const loading = page.loadEnvironment('/home/vee/worlds/kitchen.urdf');
+  const line = root.findAll((element) => element.className === 'message')[0];
+  assert.equal(line.textContent, 'Loading /home/vee/worlds/kitchen.urdf…');
+  assert.equal(line.classList.contains(BUSY_CLASS), true);
+  await loading;
+  assert.equal(line.classList.contains(BUSY_CLASS), false);
+});
+
 test('a path the viewer refuses keeps the environment and says why', async () => {
   const { root, page, api } = await openPage();
   const chosen = page.state.field(PlanKey.ENVIRONMENT);
@@ -798,6 +908,18 @@ test('a performing run shows the live statuses and attaches its constraints once
   assert.equal(live.attached[0][ConstraintRequestKey.TEXT], page.state.steps()[1][PlanStepKey.CONSTRAINTS][0][StepConstraintKey.TEXT]);
   assert.deepEqual(root.findAll((element) => element.className === 'observation').map((element) => element.textContent), ['TRUE']);
   assert.match(root.findAll((element) => element.className === 'run-state')[0].textContent, /live/);
+});
+
+test('a started run shows the waiting sign until its world is live', async () => {
+  const { root, timer } = await openPage();
+  assert.equal(runState(root).classList.contains(BUSY_CLASS), false);
+  byAction(root, PlanAction.STAGE)[0].click();
+  await settled();
+  assert.equal(runState(root).dataset.state, RunState.RUNNING);
+  assert.equal(runState(root).classList.contains(BUSY_CLASS), true);
+  await timer.tick();
+  assert.match(runState(root).textContent, /live/);
+  assert.equal(runState(root).classList.contains(BUSY_CLASS), false);
 });
 
 test('live poses are captured into the plan and the surfaces offered', async () => {

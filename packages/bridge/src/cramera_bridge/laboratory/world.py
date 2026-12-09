@@ -27,7 +27,10 @@ from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionBetweenGroups,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Handle
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Box, Scale
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
@@ -158,15 +161,20 @@ class LaboratoryEnvironment(BundleEnvironment):
             return super().add_object(world, description)
         path = self.directory / description.urdf
         model = URDFParser.from_file(
-            str(path),
+            file_path=str(path),
             prefix="",
             path_resolver=CompositePathResolver(
-                [FileUriResolver(base_directory=str(path.parent)), PackageUriResolver()]
+                resolvers=[
+                    FileUriResolver(base_directory=str(path.parent)),
+                    PackageUriResolver(),
+                ]
             ),
         ).create_world()
         root = model.root.id
-        world.merge_world_at_pose(model, PoseText(description.spawn).native(world.root))
-        return world.get_kinematic_structure_entity_by_id(root)
+        world.merge_world_at_pose(
+            other=model, pose=PoseText(description.spawn).native(world.root)
+        )
+        return world.get_kinematic_structure_entity_by_id(entity_id=root)
 
     def annotate_handles(self, world: World) -> None:
         """
@@ -175,7 +183,7 @@ class LaboratoryEnvironment(BundleEnvironment):
         with world.modify_world():
             for body in world.bodies:
                 if body.name.name in LaboratoryHandle:
-                    world.add_semantic_annotation(Handle(root=body))
+                    world.add_semantic_annotation(semantic_annotation=Handle(root=body))
 
     def add_cabinet(self, world: World) -> None:
         """
@@ -187,16 +195,16 @@ class LaboratoryEnvironment(BundleEnvironment):
             shapes=ShapeCollection(
                 shapes=[
                     Box(
-                        origin=HomogeneousTransformationMatrix.from_xyz_rpy(
-                            *panel.center
+                        origin=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                            x=panel.center[0], y=panel.center[1], z=panel.center[2]
                         ),
-                        scale=Scale(*panel.size),
+                        scale=Scale(x=panel.size[0], y=panel.size[1], z=panel.size[2]),
                     )
                     for panel in cabinet.panels()
                 ]
             ),
             visual_shapes=ShapeCollection(),
-        ).spawn(world)
+        ).spawn(world=world)
 
     def supports(self, world: World) -> List[Body]:
         """
@@ -210,7 +218,7 @@ class LaboratoryEnvironment(BundleEnvironment):
             names.append(bench.centrifuge.rotor_body)
         if bench.refrigerator is not None:
             names.append(bench.refrigerator.body)
-        return [world.get_body_by_name(name) for name in names]
+        return [world.get_body_by_name(name=name) for name in names]
 
     def allow_supports(self, world: World) -> None:
         """
@@ -218,16 +226,16 @@ class LaboratoryEnvironment(BundleEnvironment):
         """
         with world.modify_world():
             world.collision_manager.add_ignore_collision_rule(
-                AllowCollisionBetweenGroups(
+                rule=AllowCollisionBetweenGroups(
                     body_group_a=[
-                        world.get_body_by_name(placement.key)
+                        world.get_body_by_name(name=placement.key)
                         for placement in self.bench.tubes
                     ],
                     body_group_b=self.supports(world),
                 )
             )
 
-    def centrifuge_holder_pose(self, identifier: str, world: World) -> Pose:
+    def centrifuge_holder_pose(self, identifier: str, world: World) -> Pose3Dimensional:
         """
         :param identifier: A holder of the centrifuge's rotor.
         :param world: A world holding the laboratory.
@@ -237,14 +245,16 @@ class LaboratoryEnvironment(BundleEnvironment):
         position = {holder.identifier: holder.position for holder in centrifuge.slots}[
             identifier
         ]
-        return Pose.from_xyz_rpy(
-            position.x,
-            position.y,
-            position.z,
-            reference_frame=world.get_body_by_name(centrifuge.rotor_body),
+        return Pose3Dimensional.from_xyz_rpy(
+            x=position.x,
+            y=position.y,
+            z=position.z,
+            reference_frame=world.get_body_by_name(name=centrifuge.rotor_body),
         )
 
-    def refrigerator_holder_pose(self, identifier: str, world: World) -> Pose:
+    def refrigerator_holder_pose(
+        self, identifier: str, world: World
+    ) -> Pose3Dimensional:
         """
         :param identifier: A holder on a shelf of the refrigerator.
         :param world: A world holding the laboratory.
@@ -254,27 +264,27 @@ class LaboratoryEnvironment(BundleEnvironment):
         position = {
             holder.identifier: holder.local_position for holder in refrigerator.slots
         }[identifier]
-        return Pose.from_xyz_rpy(
-            position.x,
-            position.y,
-            position.z,
-            reference_frame=world.get_body_by_name(refrigerator.body),
+        return Pose3Dimensional.from_xyz_rpy(
+            x=position.x,
+            y=position.y,
+            z=position.z,
+            reference_frame=world.get_body_by_name(name=refrigerator.body),
         )
 
-    def slot_pose(self, identifier: str, world: World) -> Pose:
+    def slot_pose(self, identifier: str, world: World) -> Pose3Dimensional:
         """
         :param identifier: A rack slot.
         :param world: A world holding the laboratory.
         :return: Where a vessel's bottom stands in the slot, in the world's root frame.
         """
         pose = self.bench.slot(identifier).pose
-        return Pose.from_xyz_quaternion(
-            pose.x,
-            pose.y,
-            pose.z,
-            pose.qx,
-            pose.qy,
-            pose.qz,
-            pose.qw,
+        return Pose3Dimensional.from_xyz_quaternion(
+            pos_x=pose.x,
+            pos_y=pose.y,
+            pos_z=pose.z,
+            quat_x=pose.qx,
+            quat_y=pose.qy,
+            quat_z=pose.qz,
+            quat_w=pose.qw,
             reference_frame=world.root,
         )

@@ -35,6 +35,7 @@ from cramera_scene_builder.drafts import DraftCheck, DraftStore
 from cramera_scene_builder.exceptions import InvalidRootName
 from cramera_scene_builder.resources import ResourceLibrary
 from cramera_scene_builder.routes import SceneBuilderRoutes
+from cramera_scene_builder.models import ModelStore
 from cramera_scene_builder.uploads import PointCloudStore
 
 WEB_DIRECTORY = Path(__file__).parent / "web"
@@ -70,6 +71,11 @@ class StorageDirectory(StrEnum):
     The uploaded point clouds, below :attr:`BUILDER`.
     """
 
+    MODELS = "models"
+    """
+    The uploaded models, below :attr:`BUILDER`.
+    """
+
 
 class Distribution(StrEnum):
     """
@@ -85,8 +91,8 @@ class Distribution(StrEnum):
 @dataclass(frozen=True)
 class SceneBuilderStorage:
     """
-    Where the scene builder keeps drafts and uploaded point clouds, apart from every
-    source file.
+    Where the scene builder keeps drafts, uploaded point clouds and uploaded models,
+    apart from every source file.
     """
 
     directory: Path
@@ -116,6 +122,13 @@ class SceneBuilderStorage:
         """
         return self.directory / StorageDirectory.POINT_CLOUDS
 
+    @property
+    def models(self) -> Path:
+        """
+        The directory of the uploaded models.
+        """
+        return self.directory / StorageDirectory.MODELS
+
 
 # %% library
 
@@ -123,10 +136,10 @@ class SceneBuilderStorage:
 @dataclass
 class LibraryRoots:
     """
-    The named directories of the resource library: the uploaded point clouds, the
-    viewer's scenes directories named after their source, the scenes directories nested
-    in them named after their source and themselves, and the directories the environment
-    adds, named after themselves.
+    The named directories of the resource library: the uploaded point clouds and models,
+    the viewer's scenes directories named after their source, the scenes directories
+    nested in them named after their source and themselves, and the directories the
+    environment adds, named after themselves.
     """
 
     roots: Dict[str, Path] = field(default_factory=dict)
@@ -151,6 +164,7 @@ class LibraryRoots:
         """
         roots = cls()
         roots.add(ReservedResourceRoot.POINT_CLOUDS, storage.point_clouds)
+        roots.add(ReservedResourceRoot.MODELS, storage.models)
         for directory in catalog.ordered_directories():
             if directory in catalog.directories:
                 roots.add(directory.source, directory.path)
@@ -225,6 +239,7 @@ class SceneBuilderPlugin(ViewerPlugin):
             library=library,
             drafts=DraftStore(storage.drafts, DraftCheck(self.limits)),
             point_clouds=PointCloudStore(storage.point_clouds, self.limits),
+            models=ModelStore(storage.models, self.limits),
             limits=self.limits,
         ).declarations()
 

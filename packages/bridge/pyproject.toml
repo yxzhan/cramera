@@ -26,6 +26,7 @@ cramera-live = "cramera_bridge.command_line:live"
 cramera-onboard = "cramera_bridge.command_line:onboard"
 cramera-record-answers = "cramera_bridge.questions.answer_recording:main"
 cramera-record-classes = "cramera_bridge.scenes.bundle_classes:main"
+cramera-replay-run = "cramera_bridge.stored_runs.command:main"
 
 [project.urls]
 Source = "https://github.com/AICOR-Solutions/cramera"

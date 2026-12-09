@@ -255,7 +255,7 @@ def test_bodies_light_up_under_their_keys_and_frame_the_camera(publisher, kitche
 
 
 def test_a_region_is_outlined_where_its_area_is(publisher, kitchen):
-    height, box_offset, size = 0.2, 0.1, Scale(0.2, 0.1, 0.05)
+    height, box_offset, size = 0.2, 0.1, Scale(x=0.2, y=0.1, z=0.05)
     region = RegionOverBody.build(
         kitchen.world, kitchen.table, height, box_offset, size
     ).region

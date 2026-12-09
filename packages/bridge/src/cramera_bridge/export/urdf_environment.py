@@ -17,7 +17,11 @@ from cramera_bridge.exceptions import UrdfSourceNotFound
 from cramera_bridge.export.scene_index import SceneIndexFile
 from cramera_bridge.export.urdf import URDF_SUFFIX, XACRO_SUFFIX, UrdfBundle
 from cramera_protocol.bundle.files import BundleFile
-from cramera_protocol.bundle.index import SceneIndexEntry, SceneName
+from cramera_protocol.bundle.index import (
+    MAXIMUM_SCENE_NAME_LENGTH,
+    SceneIndexEntry,
+    SceneName,
+)
 from cramera_protocol.bundle.scene import ModelDescription, SceneDescription
 from cramera_protocol.plan_builder import LoadedEnvironment
 from cramera_protocol.version import CURRENT_VERSION
@@ -32,10 +36,16 @@ MESH_DIRECTORY = "environment"
 The folder below ``meshes`` the copied meshes go to.
 """
 
-NAME_LENGTH = 56
+NUMBER_ROOM = 8
 """
-How long the name taken from the file may be, leaving room for a number that makes it
-unique within the 64 characters of a bundle name.
+How many characters of a bundle name are left for the ``_`` and the number that make it
+unique.
+"""
+
+NAME_LENGTH = MAXIMUM_SCENE_NAME_LENGTH - NUMBER_ROOM
+"""
+How long the name taken from the file may be, leaving :data:`NUMBER_ROOM` characters of
+the longest bundle name for a number that makes it unique.
 """
 
 

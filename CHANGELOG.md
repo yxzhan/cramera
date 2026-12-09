@@ -26,16 +26,80 @@ which this repository was mirrored until 22 Oct 2026.
   removed.
 
 ### Added
-- **Binder and Docker image with every demo.** `binder/Dockerfile` builds the viewer,
-  every plugin, CRAM at a pinned commit and the ROS packages the robots and worlds come
-  from onto IntEL4CoRo's Jupyter ROS 2 image. Jupyter's server proxy serves the viewer at
-  `/cramera/` and opens it by default, with this repository's demo scenes, the
-  laboratory, `solutions-cramera-scenes` and GARMI's apartment run live in the Runs
-  tab. https://binder.intel4coro.de/v2/gh/AICOR-Solutions/cramera/binder?urlpath=cramera/%3Ffullscreen
-  opens it straight into the viewer, built from the `binder` branch so commits to `main`
-  do not rebuild it.
-- **`?fullscreen` page parameter.** The page takes the whole screen, as F11 does, at
-  the first click or key press.
+- **The scene picker offers the runs stored in a database.** With
+  `cramera-stored-runs` installed and `CRAMERA_STORED_RUNS` naming one or more database
+  URIs, the picker offers each run their sources list beside the saved bundles, its task
+  label naming the run and marked `(stored run)`. Choosing a run replays it whole into a
+  bundle in the local scenes directory, off the viewer's request threads and one replay
+  at a time, while the status line says how far it is (building the world, frame after
+  frame, writing the bundle); the picker then opens the bundle, which it offers as saved
+  from then on. The bundle is named as `cramera-replay-run` names it by default, with
+  the database's name in front where several are configured. A second replay of a run
+  that has not ended is refused, a database that cannot be read is named below the
+  picker, and no URI is shown with its password. A viewer without a saved bundle no
+  longer fails when the picker offers runs. `CRAMERA_STORED_RUN_SOURCE` picks the
+  source where several are installed (#101).
+- **The scene builder uploads URDF and USD models.** Its drafts section has an Upload a
+  model button for `.urdf`, `.usd`, `.usda`, `.usdc` and `.usdz` files. cramera-bridge
+  reads the file with the world's parser for its format (CRAM's `URDFParser` or
+  `USDParser`), writes the parsed world as a URDF with its meshes into the builder's
+  `models` library root and the builder places it; uploading the same file again reuses
+  it. A file the parser cannot read, or a model without a shape, is refused with what
+  the parser reported, and without cramera-bridge the upload answers that it is
+  unavailable.
+- **Collision checks in the viewer, live and in replays.** The live publisher registers
+  a collision consumer with the world's collision manager and classifies every
+  reported pair the way CRAM's `CollisionVisualizationMarkerPublisher` does for RViz:
+  violated, inside the buffer zone or clear, by the distances of the pair's collision
+  rule. The newest result is published at the state's pace on
+  `LiveRoute.COLLISION_CHECKS` (`Capability.COLLISION_CHECKS`, a `CollisionChecks`
+  document naming both bodies by their keys and names, their rule's distances, the
+  distance and the closest points; `LiveState.collisionChecksVersion` says when to read
+  it again), without ROS. Recordings keep the result of every frame in
+  `collision_checks.json` (`RecordedCollisionChecks`, each pair and each result once),
+  which a saved stretch trims and the plan database keeps per run. The viewer draws a
+  red, yellow or green line between the closest points of each pair and labels the
+  pairs that are not clear with both bodies and their distance; Layers switches the
+  checks, their labels and the clear pairs. While a publisher offers the checks, the
+  ROS markers CRAM's publisher draws the same checks with are hidden by default; the
+  Live panel shows them again (#126).
+- **`cramera-replay-run`: replaying a run stored in a database.** A project that stores
+  the runs it simulated, such as CRAM's RoboCasa experiments, registers a source under
+  the entry-point group `cramera.stored_runs`. The source lists the runs of a database
+  URI and hands one over as the world its own code builds, plus the positions of the
+  world's degrees of freedom over time. `cramera-replay-run URI` lists the runs, and
+  `cramera-replay-run URI RUN [--name] [--from] [--to]` saves one as a bundle the scene
+  picker shows, kept in the bundle's plan database. Each frame is stamped with the
+  simulated time that passed and the moments are sampled at an even rate
+  (`--frames-per-second`, 30 by default), so the bundle plays at the simulation's pace
+  and is written without waiting. `--from` and `--to` cut the run to a stretch of its
+  simulated time; one that starts between two moments starts with the earlier one.
+  Runs naming degrees of freedom the world lacks or holds several of are refused with
+  their names. The plans performed in a run are not replayed yet (#101).
+- **A link to a robot and a task.** `?robot=<robot>&task=<task>`, narrowed by
+  `&environment=<environment>`, opens the most recently saved bundle of that robot
+  task, and when several match, the scene picker offers only them until **All scenes**
+  is pressed; the address names no `scene` then, so a copied link keeps opening the
+  newest. With `?live=` the page waits for a run of that robot task and does not
+  follow a run of another. Choosing another bundle in the picker writes the robot and
+  task back into the address beside its `scene`, which opens that bundle with the
+  whole picker. Robot task demos now record the identifiers their
+  recording is named after, `<environment>_<robot>_<task>`, as `robotTask` in
+  `scene.json`, the scenes index, the save request and the live publisher's
+  information, and every saved run its `recordedAt`; bundles saved before are matched
+  by their labels or their name. Values are compared ignoring case and anything but
+  letters and digits, so `panda_omron` finds `PandaOmron` (#118).
+- **A sign wherever a page waits for data.** A turning ring marks each wait, with a
+  bar of how much has arrived where that is known: the status line while a scene's
+  files load ("n of m files", on the scene page, the laboratory page and while the
+  plan builder loads an environment), the plan builder's page while its catalog loads
+  (it showed only the top bar before), a plan run still building its world, a URDF
+  being loaded, the questions panel while a scene's questions are read or an answer
+  is on its way, the graph tabs while their view loads, the live badge and the Live
+  panel until the publisher answers, and the Runs tab until the server first answers.
+  The scene picker reports itself busy while the chosen scene loads. The sign follows
+  both themes and pulses instead of turning where motion is reduced; plugins show it
+  with `showBusy` and `Progress` of `core/busy.js` (#130).
 - **Focusing the camera on a body.** Double-clicking a body in the 3D view selects it
   and glides the camera onto it: near enough to frame a small body, or onto the point
   hit for one too big to frame from where the camera stands, so a double click never
@@ -427,11 +491,156 @@ which this repository was mirrored until 22 Oct 2026.
   robot in the builder keeps its height.
 
 ### Fixed
-- **Scenes load completely behind a proxy.** The viewer's server let only 5
-  connections wait to be accepted, so behind Jupyter's server proxy on Binder, which
-  opens a connection for each of the hundreds of mesh files a page asks for at once,
-  dozens of meshes never arrived and the page reported them as files that could not
-  be loaded. It now queues as many as the system allows.
+- The laboratory's tool goals at a vessel are bound relative to the world rather than to
+  the PR2's base. CRAM binds a goal relative to the robot's root when it starts, and the
+  held base still gives by up to a millimetre while the arm reaches, so the tool stopped
+  0.65 mm beside the glass although its goal counted as reached within 0.5 mm, and the
+  second grasp of the workflow failed with "The glass is not centred between both pads."
+  The tool now stops within 0.03 mm of the glass's axis.
+- The base is held while a vessel is attached to the gripper or let go. No tool goal
+  runs in that tick, so collision avoidance pushed the base a centimetre away each time,
+  6 cm over the workflow's rack stage, until a placing goal lay out of the arm's reach.
+- A recording holds a frame for every tick in which a plan node started or ended, however
+  recent the last frame is. An action that ends within a tick or two, as CRAM's
+  `NavigateAction` does since it sets the odometry, ran between two frames and was
+  recorded without the frames it ran in, so the timeline could not jump to it.
+- The plan builder's end-to-end scenario reads the apartment from iai_maps'
+  `iai_apartment` package, where CRAM reads it since it dropped its own copy from
+  `coraplex/resources/worlds`, and is skipped where the package is not built; the plan
+  builder's README names that path.
+- **A laboratory run's plan is stored with CRAM's mapping and read back.** In a
+  workspace with CRAM's generated database mapping, saving a laboratory run failed with
+  "Class 'PyDAG' cannot be serialized": the node closing the fingers held the search for
+  the pads' contact, and with it the world. It now holds the gripper and the glass, and
+  the grasp is on a container annotation the world holds, so the stored plan names
+  every entity by an id the stored world has. The test of stored plans looked for
+  `PlanMappingDAO`, which CRAM replaced by cramph's `StatechartMappingDAO` (#101).
+- **The laboratory's PR2 holds its base while its gripper opens before a grasp.**
+  coraplex's reach opens the gripper at the pre-pose with a bare gripper goal, and
+  since giskardpy no longer honours `has_hardware_interface`, collision avoidance could
+  push the base away meanwhile. The vessel reach and the grasp on the refrigerator
+  door's and the centrifuge lid's handles now hold the base while the gripper opens.
+- **A saved manipulator step keeps its arm.** `move_manipulator` and `move_to_reach`
+  saved their end effector as `end_effector`, which the port to CRAM 26.11 renamed to
+  `arm`, so a step saved before lost its arm. The field keeps its identifier and stands
+  for the arm CRAM takes now.
+- **Hand control holds the world for a fraction of the time.** A step of the hand
+  measured how the tool follows each joint by moving the joints one by one, and solved
+  each least squares step with scipy's default method for bounds: from where the PR2's
+  arms start, stretched out, the first step held the world's lock for 0.18 s. The
+  Jacobian is now compiled once from the arm's kinematics and each step solved with
+  bounded-variable least squares: the first step takes 38 ms, every later one 2 ms.
+- **A missing `iai_objects` package fails clearly.** Without it, the object meshes
+  were looked for in `iai_objects/objects` below the working directory. The plan
+  builder's catalog now offers no meshes, and a plan's mesh object, a mesh the plan
+  builder serves or the GARMI demo fails with `ObjectMeshesNotInstalled`, naming the
+  package.
+- **A body of textured mesh parts keeps each part's texture.** Mesh files that carry
+  their own texture were combined into one OBJ, which holds a single image, so every
+  part's texture was packed into it and its texture coordinates rescaled: a texture
+  repeating across a face came out squeezed, as on the photo-textured CICICA floor.
+  Such a body is now written as a binary glTF with one part per shape, each keeping
+  its texture and coordinates. (#136)
+- **The GARMI demo sets the bowl and the spoon down on the table.** Its targets were
+  relative to the apartment and 0.8 high, so GARMI let go of the bowl 1.4 cm and of the
+  spoon 4 cm above the table top. They had been moved 4 cm from CRAM's to follow the
+  table, which stands 4.4 cm short of and 6 mm below where the apartment places it.
+  That is iai_maps' doing, not MuJoCo's: its 7236dd8 moved the `apartment` body but not
+  the frame that places the apartment's free bodies. The targets are now relative to
+  `dining_table_0` as the world poses it, with the apartment's heading, and rest on its
+  top, so they follow the table also once iai_maps poses both alike again. The scene
+  tests check with CRAM's `SupportedBy` that the bowl rests on `counter_top` and that
+  both objects rest on the table at their targets (#132).
+- **The waiting sign ends wherever a page stops waiting.** When the scene builder could
+  not read its catalog, or the plan builder failed after its catalog arrived, they said
+  so in a line of their own below the page, while the status line kept turning on
+  "Reading the catalog…" and the page's state stayed `loading`; both now say it in
+  their status line and end the sign. Disconnecting in the Live panel while the page
+  still waited for the publisher left "Waiting for the live publisher…" turning over
+  the 3D view; the line now names the shown scene again. The scene builder shows the
+  sign while a point cloud or scan uploads, until the server answers.
+  `PageStatus.loadingFiles(name, done, total)` writes the "n of m files" line that the
+  scene page, the laboratory page and the plan builder each spelled (#130).
+- **A PR2's camera view shows the world again, not its own head.** The world model
+  camera counted every surface from 5 cm ahead of the lens as seen, and the collision
+  mesh of a PR2's head mount wraps its kinect up to 7 cm ahead, so every ray hit it and
+  the view was uniformly grey. It now ignores surfaces nearer than 20 cm, as CRAM's
+  `VisibleTo` does; a camera that names its own usable range (`camera_range`) is traced
+  over that range instead, as CRAM renders the camera's own images, and never farther
+  than 10 m.
+- **A live session no longer hangs when the world's lock meets the publisher's.**
+  semantic_digital_twin announces state and model changes while it holds the world's
+  own lock, its outermost one, and the publisher's callbacks then took the publisher's
+  lock; the teleoperation driver and the request handlers took the two the other way
+  round, so a kernel stepping physics, entering collision allowances or restoring a
+  snapshot waited for good. The publisher's lock now takes the attached world's lock
+  first, also for a thread that waited while the world was attached, so every thread
+  takes them in the same order. `/state` takes the snapshot it owes only when the
+  world is free, and otherwise answers with the newest one (#119).
+- **The live view connects while the publisher bundles a large world.** `/info` waited
+  for the world's lock, which the publisher held while it wrote the scene bundle (46 s
+  for a RoboCasa kitchen), so the viewer's relay gave up and the page kept waiting for
+  the publisher. The publisher now keeps what its information says about the model,
+  read whenever the model or the selected robot changes and whenever `/info` finds the
+  world free, and answers without waiting. A bundle, the live one as the recording, is
+  drafted from the world under the lock: its structure, poses and shapes. Telling
+  whether a mesh carries a texture of its own, copying meshes, encoding surfaces and
+  writing documents read no world and are done after the lock is released, and a
+  mesh's material libraries are read once per version of its file. A draft older than
+  the bundle written since is dropped. The relay answers a publisher that took a
+  request but did not answer in time with 504 rather than 503; the page keeps its
+  connection to a busy publisher, says it is busy rather than waiting for one, gives
+  up on a read after 35 s so a request that never settles cannot stop the polling, and
+  says it waits for the bundle of the world once connected (#120).
+- **`cramera-shot` finishes with the snap geckodriver.** Started from an application
+  confined by an AppArmor profile of its own, such as the Claude desktop app,
+  `cramera-shot --browser firefox` could not stop Ubuntu's snap geckodriver: the
+  snap's profile refuses that application's signals, so stopping the driver raised a
+  `PermissionError`, and the command exited 1 without writing its `--report`. A driver
+  that refuses to be stopped is now left running, its port remembered in
+  `~/.cache/cramera/geckodriver-ports`, and later runs take a free driver from there
+  instead of starting another, forgetting those that are gone. The report is written
+  as soon as the screenshot is taken. `--driver-port PORT` uses the driver listening
+  on that port, after checking through its `/status` that it is a free driver of the
+  asked browser: a geckodriver asked for Chrome, or a port without a WebDriver, now
+  ends in a one-line error instead of an HTTP 500 traceback. A driver that ignores the
+  request to stop is killed (#125).
+- **The viewer's `/info` poll no longer slows the plan it watches tenfold.** The live
+  publisher built the version it reports from the metadata of every installed
+  distribution, 0.38 s of parsing under the GIL in a CRAM environment with 650 of them,
+  on each of the viewer's polls every second, so a plan in the publishing process ran
+  about ten times slower while the viewer was connected. The publisher asks for its own
+  distribution only, and once: the version cannot change while the process runs (#121).
+- **The scene page shown again reuses the files it loaded and continues where it
+  was.** The pages of the top bar are pages of their own, and the viewer sent every
+  answer with `Cache-Control: no-store`, so going from the scene to the plan builder
+  and back downloaded every file of the bundle again. A file the viewer serves now
+  carries its version, an `ETag` of its modification time and size, with
+  `Cache-Control: no-cache`: the browser keeps it, asks again with that version, and a
+  file that did not change is answered `304 Not Modified` without content. This holds
+  for a bundle's files, the browser modules, the plugins' browser files, the logo and
+  the plan builder's robot and object files. Pages, documents a route builds, the live
+  relay's answers and the files of the live world and of a recording before it is
+  saved stay `no-store`. A tab also remembers the scene it showed with its camera and
+  selection in its session storage (`PageStorageKey.VIEW`), so the scene page opened
+  from another page shows that scene again from the same view; following a live run
+  forgets it. With a warehouse bundle of 816 files, the second visit sent 11 MB
+  instead of 316 MB (#124).
+- **An unexpected error in a route is answered as a 500 instead of closing the
+  connection.** A route that failed with anything but a viewer or protocol error, such
+  as a `TypeError` from cramera-bridge in a plugin's route, left `socketserver` to
+  print it and close the socket: curl said "Empty reply from server" and the page only
+  "NetworkError". The viewer now answers `500 Internal Server Error` with the error
+  named in the JSON body, `{"error": "TypeError: ..."}`, as its other error answers
+  are shaped, and logs the traceback. This holds for every method it answers (#123).
+- **A perception step's camera view is upright again, and drawn for a real robot's
+  camera.** Since CRAM roots a camera at its optical frame, the pose of what it sees
+  keeps the image's axes (`world_T_forward_view`: x ahead, y down, z to the left), and
+  a camera has no `root_T_forward_view` any more. The world model camera asked a
+  robot's camera for that old pose, so a perception step failed to draw its view, and
+  its test, handing the ray tracer an x-ahead, z-up pose, drew the world turned a
+  quarter: up to the left, left down. It now traces from the camera's
+  `world_T_forward_view`, as CRAM's own visibility check does.
 - **The live view draws the ROS debug markers again.** The publisher read and served
   them, but no part of the v1 viewer asked for them. The page now reads the overlay
   whenever a state names a new version, through the viewer's relay, and draws every
@@ -586,6 +795,53 @@ which this repository was mirrored until 22 Oct 2026.
   meshes are now found beside the URDF.
 
 ### Changed
+- **cramera-bridge follows CRAM main's keyword-only semantic_digital_twin.** Since
+  cram2/cognitive_robot_abstract_machine#1084, semantic_digital_twin's classes and
+  methods take keyword arguments only, so the bridge, the demos and the plan builder
+  failed on CRAM main with "takes 1 positional argument". Every call into CRAM now
+  passes its arguments by name, `PrefixedName(name=..., prefix=...)`,
+  `world.get_body_by_name(name=...)` and `Scale(x=..., y=..., z=...)` among them; the
+  ids of `get_kinematic_structure_entity_by_id` and `get_semantic_annotation_by_id` are
+  now `entity_id`. Since cram2/cognitive_robot_abstract_machine#1147 the same holds for
+  krrood_spatial_math, so `from_xyz_rpy`, `from_xyz_quaternion` and `from_rpy` get
+  their coordinates by name as well. Tested against CRAM 71ceb0afbc (#156).
+- **The meshes submodule follows its renamed repository.** `resources/private_meshes`
+  is now checked out from
+  [sunava/semantic_digital_twin_meshes](https://github.com/sunava/semantic_digital_twin_meshes),
+  formerly sunava/private_meshes. The folder keeps its name, since library models are
+  named after it in saved plans (#151).
+- **cramera-bridge follows CRAM's spatial types named by their dimension.** CRAM
+  main since 2 Dec 2026 (krrspatial-interfaces) calls them
+  `HomogeneousTransformationMatrix3Dimensional`, `Pose3Dimensional`,
+  `Point3Dimensional`, `Vector3Dimensional` and `Pose2Dimensional`, the planar pose
+  a navigation drives to. A pose becomes its transform by `to_coordinate_change()`,
+  and more of the spatial calls take keywords. Nothing saved names a spatial type, so
+  `names.py` is unchanged; where the plan view names a value left open by its type,
+  it now reads `any Pose3Dimensional`.
+- **Changelog entries are files of their own.** A pull request adds its entry as
+  `changelog.d/<name>.<section>.md` instead of editing `CHANGELOG.md`, where every
+  pull request added at the top of the same section, so after each merge every other
+  open one conflicted. After a merge to main, the changelog workflow folds the entries
+  into their sections of the release in progress with `scripts/fold_changelog.py` and
+  commits the result. The format job checks a pull request's entries with `--check`
+  and fails a pull request that edits `CHANGELOG.md`.
+- **The GARMI demo runs in iai_maps' re-authored apartment.** iai_maps (`ros-jazzy`
+  from c56afb3) poses `iai_garmi_apartment` in the occupancy map frame and replaces its
+  kitchen with the measured one, so `cramera_bridge.demos.garmi_apartment` starts
+  GARMI where CRAM's GARMI demonstrations do, facing the kitchen, gives the bowl's
+  start and the table targets relative to the apartment's `apartment` body, and lays
+  the spoon on the new drawer's bottom plate. The older apartment no longer runs it.
+- **cramera-bridge follows CRAM 26.11.** The plan builder, the live publisher, export,
+  the demos and the laboratory run on CRAM main again. Graspable objects are
+  `IsGraspable`, joints `ScrewAxisConnection`s, which the URDF export tells apart by
+  their screw axis, and CRAM's calls take keywords. `names.py` maps the action fields
+  CRAM renamed, such as `grasp_candidate` and the cruise velocities, so saved plans
+  still load; a place names its arm, a navigation drives to a pose on the floor. Hand
+  control solves its own inverse kinematics, as CRAM removed its solver. Object meshes
+  come from iai_maps' `iai_objects` package, and GARMI needs a `garmi_description`
+  with fingertip links. The plan builder and the questions plugin find krrood, now a
+  namespace of many distributions, by the module they use. The laboratory runs on
+  coraplex's statechart actions; its workflow's full run does not pass yet.
 - **cramera-bridge follows CRAM 26.10.** A plan runs as one cramph statechart, so
   the bridge follows it through executor extensions instead of plan callbacks:
   `CrameraVisualization` is the world visualization of coraplex's executors, and

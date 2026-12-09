@@ -33,16 +33,20 @@ CRAM_PACKAGES = frozenset(
         "giskardpy",
         "krrood",
         "krrood_spatial_math",
+        "krrood_compute_resources",
+        "krrood_synchronization",
+        "random_events_lib",
         "cramph",
         "segmind",
         "robokudo",
         "physics_simulators",
+        "experiments",
         "probabilistic_model",
         "random_events",
     }
 )
 """
-The top-level packages of the CRAM workspace.
+The top-level packages of the CRAM workspace, with those of older checkouts.
 """
 
 

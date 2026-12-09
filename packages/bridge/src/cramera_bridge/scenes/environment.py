@@ -18,7 +18,9 @@ from semantic_digital_twin.adapters.package_resolver import (
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
@@ -64,13 +66,13 @@ class SceneEnvironment(ABC):
             relative path found beside the URDF, wherever the process runs.
         """
         resolver = CompositePathResolver(
-            [
+            resolvers=[
                 FileUriResolver(base_directory=str(description.parent)),
                 PackageUriResolver(),
             ]
         )
         return URDFParser.from_file(
-            str(description), prefix=prefix, path_resolver=resolver
+            file_path=str(description), prefix=prefix, path_resolver=resolver
         ).create_world()
 
     @staticmethod
@@ -78,7 +80,7 @@ class SceneEnvironment(ABC):
         world: World,
         description: Path,
         prefix: Optional[str],
-        root_pose: Optional[HomogeneousTransformationMatrix] = None,
+        root_pose: Optional[HomogeneousTransformationMatrix3Dimensional] = None,
     ) -> KinematicStructureEntity:
         """
         Merge the links and joints of a URDF into a world, its root fixed to the world's
@@ -101,18 +103,18 @@ class SceneEnvironment(ABC):
                 parent_T_connection_expression=(
                     root_pose
                     if root_pose is not None
-                    else HomogeneousTransformationMatrix()
+                    else HomogeneousTransformationMatrix3Dimensional()
                 ),
             )
-            world.merge_world(model, root_connection=connection)
-        return world.get_kinematic_structure_entity_by_id(root_identity)
+            world.merge_world(other=model, root_connection=connection)
+        return world.get_kinematic_structure_entity_by_id(entity_id=root_identity)
 
     @staticmethod
     def merge_free_model(
         world: World,
         description: Path,
         prefix: Optional[str],
-        spawn: HomogeneousTransformationMatrix,
+        spawn: HomogeneousTransformationMatrix3Dimensional,
     ) -> KinematicStructureEntity:
         """
         Merge the links and joints of a URDF into a world, its root free to move from
@@ -131,6 +133,6 @@ class SceneEnvironment(ABC):
             connection = Connection6DoF.create_with_dofs(
                 parent=world.root, child=model.root, world=world
             )
-            world.merge_world(model, root_connection=connection)
+            world.merge_world(other=model, root_connection=connection)
         connection.origin = spawn
-        return world.get_kinematic_structure_entity_by_id(root_identity)
+        return world.get_kinematic_structure_entity_by_id(entity_id=root_identity)

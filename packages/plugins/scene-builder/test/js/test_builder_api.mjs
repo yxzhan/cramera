@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   DraftRecordKey,
   ErrorKey,
+  ModelFormat,
+  ModelUploadParameter,
   PointCloudFormat,
   SceneBuilderName,
   SceneBuilderRoute,
@@ -99,6 +101,16 @@ test('an upload posts the file to its format', async () => {
   const file = { name: 'room.pcd' };
   await new BuilderApi(recording.fetch, BASE).upload(file, PointCloudFormat.PCD);
   assert.equal(recording.requests[0].url, `${PREFIX}${SceneBuilderRoute.POINT_CLOUDS}${PointCloudFormat.PCD}`);
+  assert.equal(recording.requests[0].options.body, file);
+});
+
+test('a model upload posts the file to its format with the model name', async () => {
+  const recording = new RecordingFetch(answer({}));
+  const file = { name: 'My kitchen.usdz' };
+  await new BuilderApi(recording.fetch, BASE).uploadModel(file, ModelFormat.USDZ, 'My kitchen');
+  const url = new URL(recording.requests[0].url);
+  assert.equal(`${url.origin}${url.pathname}`, `${PREFIX}${SceneBuilderRoute.MODELS}${ModelFormat.USDZ}`);
+  assert.equal(url.searchParams.get(ModelUploadParameter.NAME), 'My kitchen');
   assert.equal(recording.requests[0].options.body, file);
 });
 

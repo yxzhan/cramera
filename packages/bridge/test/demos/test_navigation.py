@@ -51,7 +51,7 @@ def context(demo) -> TaskContext:
 
 
 def test_the_barrier_stands_halfway(demo, context):
-    barrier = context.world.get_body_by_name(NavigationBody.BARRIER)
+    barrier = context.world.get_body_by_name(name=NavigationBody.BARRIER)
     position = barrier.global_pose.position.to_np()
     assert position[0] == pytest.approx(demo.environment.distance / 2)
 
@@ -59,7 +59,7 @@ def test_the_barrier_stands_halfway(demo, context):
 def test_the_plan_navigates_to_the_target(demo, context):
     action = demo.build_plan(context)
     assert isinstance(action, NavigateAction)
-    assert action.target_location.position.to_np()[0] == pytest.approx(demo.target_x)
+    assert float(action.planar_goal_pose.x) == pytest.approx(demo.target_x)
 
 
 # %% measurement

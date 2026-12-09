@@ -73,6 +73,12 @@ class QuestionsModule(StrEnum):
 # %% installation
 
 
+QUERY_LANGUAGE_MODULE = "krrood.entity_query_language"
+"""
+The module of krrood that evaluates the entity query language.
+"""
+
+
 class QuestionsDependency(StrEnum):
     """
     The top-level modules answering questions needs.
@@ -87,6 +93,15 @@ class QuestionsDependency(StrEnum):
     """
     The question engine.
     """
+
+    @property
+    def module(self) -> str:
+        """
+        The module with code of its own that is found where the dependency is
+        installed: krrood's query language, since krrood is a namespace its
+        distributions share, else the dependency itself.
+        """
+        return QUERY_LANGUAGE_MODULE if self is QuestionsDependency.KRROOD else self
 
 
 @dataclass(frozen=True)
@@ -122,9 +137,13 @@ class QueryLanguageInstallation:
     def has_code(self, dependency: QuestionsDependency) -> bool:
         """
         :param dependency: A top-level module.
-        :return: Whether a module with code of its own is found under that name.
+        :return: Whether its module with code of its own is found.
         """
-        specification = self.finder(dependency.value)
+        try:
+            specification = self.finder(dependency.module)
+        except ModuleNotFoundError:
+            # finding a submodule looks for its package first
+            return False
         return specification is not None and specification.origin is not None
 
 

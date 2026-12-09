@@ -4,6 +4,7 @@ Scene directories and the catalog that merges them.
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -13,6 +14,8 @@ from cramera.locations import DataLocations
 from cramera.scenes import SceneCatalog, SceneDirectory, SceneSource
 from cramera_protocol.bundle.files import BundleFile, ScenesDirectoryFile
 from cramera_protocol.bundle.index import ReservedSceneName
+from cramera_protocol.bundle.scene import SceneKey
+from cramera_protocol.robot_task import RobotTask
 from cramera_protocol.viewer import EnvironmentVariable
 
 
@@ -35,6 +38,22 @@ def test_a_derived_entry_prefers_the_labels_a_person_gave(scenes):
         "Warehouse Hall",
         "transport",
     )
+
+
+def test_a_derived_entry_offers_the_robot_task_and_when_it_was_saved(scenes):
+    scene_file = scenes / "shared_scenes" / "warehouse" / BundleFile.SCENE
+    data = json.loads(scene_file.read_text(encoding="utf-8"))
+    robot_task = RobotTask(environment="warehouse", robot="pr2", task="transport")
+    data[SceneKey.ROBOT_TASK] = robot_task.to_json()
+    data[SceneKey.RECORDED_AT] = "2026-12-02T13:00:00Z"
+    scene_file.write_text(json.dumps(data), encoding="utf-8")
+    warehouse = (
+        SceneDirectory(scenes / "shared_scenes", SceneSource.SHARED)
+        .index()
+        .entry("warehouse")
+    )
+    assert warehouse.robot_task == robot_task
+    assert warehouse.recorded_at == "2026-12-02T13:00:00Z"
 
 
 def test_a_derived_entry_names_the_environment_after_its_models(scenes):

@@ -137,6 +137,7 @@ class LiveRoutes:
             LiveRoute.SURFACES: publisher.surfaces,
             LiveRoute.LIVE_SCENE: publisher.live_scene,
             LiveRoute.MARKERS: publisher.marker_overlay,
+            LiveRoute.COLLISION_CHECKS: publisher.current_collision_checks,
             LiveRoute.MARKER_TOPICS: publisher.marker_topics,
             LiveRoute.PRESETS: publisher.presets,
             LiveRoute.RECORDING: publisher.recording_status,

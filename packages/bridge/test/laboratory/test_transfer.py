@@ -4,12 +4,19 @@ The PR2 vessel transfer, run once in simulation, recorded and measured.
 
 from __future__ import annotations
 
+import importlib
 import json
 from dataclasses import dataclass
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from krrood.ormatic.utils import create_engine
 
 from cramera.locations import DataLocations
+from cramera_bridge.database.native_plans import GeneratedMapping, NativePlans
+from cramera_bridge.database.runs import PlanDatabase, RecordedPlan
 from cramera_bridge.exceptions import SceneNameTaken, TaskFailed
 from cramera_bridge.laboratory.grasping import (
     GraspGeometryError,
@@ -63,6 +70,25 @@ def test_the_recording_names_the_task_and_the_environment(transfer):
     assert scene.task == TASK
     assert scene.environment_name == demo.environment_name
     assert scene.camera == demo.camera
+
+
+@pytest.mark.skipif(
+    not NativePlans.mapping_is_built(),
+    reason="CRAM's database mapping is not generated in this workspace",
+)
+def test_the_plan_performed_is_stored_and_read_back_as_it_was_stored(transfer):
+    _, bundle = transfer
+    importlib.import_module(GeneratedMapping.PLANS)
+    mapping = importlib.import_module(GeneratedMapping.STATECHARTS)
+    engine = create_engine(f"sqlite:///{PlanDatabase(bundle).path}")
+
+    with Session(engine) as session:
+        [plan] = session.scalars(select(RecordedPlan)).all()
+        stored = session.get(mapping.StatechartMappingDAO, plan.stored_plan)
+        structure = json.loads(stored.structure)
+        statechart = stored.from_dao()
+
+    assert json.loads(json.dumps(statechart.to_json())) == structure
 
 
 def test_a_vessel_never_carried_fails_the_task(transfer):

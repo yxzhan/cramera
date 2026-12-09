@@ -25,6 +25,7 @@ from cramera_protocol.questions import (
     RecordedAnswer,
     RecordedAnswers,
 )
+from cramera_protocol.timestamps import utc_stamp
 from cramera_protocol.version import CURRENT_VERSION
 from cramera_bridge.questions.graph.views import GraphViews
 from cramera_bridge.questions.recorded.bundle import RecordedBundle
@@ -103,10 +104,7 @@ class AnswerRecorder:
         return RecordedAnswers(
             format_version=CURRENT_VERSION,
             scene=name,
-            recorded_at=self.clock()
-            .replace(microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z"),
+            recorded_at=utc_stamp(self.clock()),
             presets=presets,
             answers=answers,
             graphs=[

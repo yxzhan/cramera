@@ -16,6 +16,17 @@ body.builder-page { display: flex; flex-direction: column; height: 100vh; overfl
   min-height: 0;
 }
 
+/* While the catalog loads, the status line is all the page shows, in its middle. */
+.builder-root > .status-line:only-child {
+  grid-row: 1 / -1;
+  place-self: center;
+  padding: 10px 16px;
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--overlay);
+}
+
 .builder-bar { gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 .builder-bar label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--text-muted); }
 .builder-bar input[type="text"] { min-width: 140px; max-width: 260px; }

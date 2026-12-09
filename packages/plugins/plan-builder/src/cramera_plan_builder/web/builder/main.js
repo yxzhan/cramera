@@ -2,7 +2,6 @@
  * Starts the builder page in the browser.
  */
 
-import { PageState, PageStateAttribute } from '../../../protocol.js';
 import { ViewerApi } from '../../../core/viewer-api.js';
 import { PlanBuilderApi } from './builder-api.js';
 import { BuilderEnvironment, BuilderPage } from './builder-page.js';
@@ -35,7 +34,4 @@ const environment = new BuilderEnvironment({
 const root = document.getElementById(ROOT_IDENTIFIER);
 const page = new BuilderPage(root, environment);
 window.addEventListener('pagehide', () => page.dispose());
-page.start().catch((error) => {
-  document.documentElement.dataset[PageStateAttribute.STATE] = PageState.FAILED;
-  root.append(Object.assign(document.createElement('p'), { className: 'status-line', textContent: error.message }));
-});
+page.start().catch((error) => page.fail(error.message));

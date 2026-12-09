@@ -15,9 +15,11 @@ from typing_extensions import TYPE_CHECKING, Dict, List, Optional, Sequence
 
 from cramera_bridge.documents import DocumentFile
 from cramera_bridge.exceptions import EmptyRecording
+from cramera_bridge.export.assets import FileWork
 from cramera_bridge.export.world_models import ObjectFiles, WorldModels
 from cramera_bridge.geometry import NumericPose
 from cramera_bridge.live.perception_images import bundle_file
+from cramera_bridge.live.recorded_collision_checks import RecordedCollisionCheckSets
 from cramera_bridge.live.recorded_statecharts import RecordedStatecharts
 from cramera_bridge.live.recording import FrameRange, FrameTiming, RecordedFrame
 from cramera_bridge.live.segments import RecordedRun
@@ -163,15 +165,31 @@ class BundleDirectory:
     The bundle directory.
     """
 
+    def staging_path(self) -> Path:
+        """
+        :return: Where the new version is written, which :meth:`staging` empties.
+        """
+        return self.path.parent / f"{STAGING_PREFIX}{self.path.name}{STAGING_SUFFIX}"
+
     def staging(self) -> Path:
         """
         :return: An empty directory to write the new version into.
         """
-        staging = self.path.parent / f"{STAGING_PREFIX}{self.path.name}{STAGING_SUFFIX}"
+        staging = self.staging_path()
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
         return staging
+
+    def signature(self) -> Optional[str]:
+        """
+        :return: The signature of the model the written version shows, or None
+            without one.
+        """
+        existing = DocumentFile(self.path / BundleFile.SCENE).read_if_present(
+            SceneDescription
+        )
+        return None if existing is None else existing.bundle_signature
 
     def publish(self, staging: Path) -> None:
         """
@@ -301,10 +319,54 @@ class PlanTrees:
 
 
 @dataclass
+class BundleDraft:
+    """
+    A bundle read from the world but not written yet: what is left to write it reads no
+    world, so it is written once the world's lock is released and the world goes on
+    meanwhile.
+    """
+
+    name: str
+    """
+    The bundle's name.
+    """
+
+    directory: BundleDirectory
+    """
+    The bundle directory.
+    """
+
+    signature: str
+    """
+    The signature of the model the bundle shows.
+    """
+
+    work: FileWork
+    """
+    Writes the bundle's files into the staging directory, its scene description last.
+    """
+
+    revision: int
+    """
+    How many drafts of the same writer came before, so a draft is not written over a
+    newer one.
+    """
+
+    keeps_equal: bool
+    """
+    Whether a written version showing the same model is kept rather than written again.
+    """
+
+
+@dataclass
 class LiveBundleWriter:
     """
     Writes the live world's current model into a scenes directory; one writer per
-    publisher, whose lock keeps two writes of the same directory apart.
+    publisher.
+
+    A bundle is drafted from the world while the caller holds the world's lock, and
+    written after the caller released it, as copying the meshes and encoding the
+    surfaces can take long for a large world.
     """
 
     scenes_directory: Path
@@ -314,37 +376,65 @@ class LiveBundleWriter:
 
     lock: threading.Lock = field(default_factory=threading.Lock)
     """
-    Serializes writes.
+    Serializes writes; never taken while a world is drafted, so a long write never holds
+    up a draft.
     """
 
-    def live_scene(
-        self, model: WorldModelView, selected_robot: Optional[AbstractRobot]
-    ) -> str:
+    drafts: int = field(default=0, init=False)
+    """
+    How many bundles were drafted.
+    """
+
+    drafts_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    """
+    Guards :attr:`drafts`.
+    """
+
+    written_revisions: Dict[Path, int] = field(default_factory=dict, init=False)
+    """
+    The revision of the newest draft written into each bundle directory.
+    """
+
+    def live_directory(self) -> BundleDirectory:
         """
-        Write the ``__live__`` bundle unless the existing one shows the same model.
+        :return: The ``__live__`` bundle's directory.
+        """
+        return BundleDirectory(self.scenes_directory / ReservedSceneName.LIVE)
+
+    def shows(self, signature: str) -> bool:
+        """
+        :param signature: The signature of a model.
+        :return: Whether the ``__live__`` bundle shows it, once a write under way ended.
+        """
+        with self.lock:
+            return self.live_directory().signature() == signature
+
+    def live_draft(
+        self, model: WorldModelView, selected_robot: Optional[AbstractRobot]
+    ) -> BundleDraft:
+        """
+        Draft the ``__live__`` bundle; the caller holds the world's lock.
 
         :param model: The world's current model.
         :param selected_robot: The selected robot.
-        :return: The bundle's name.
+        :return: The draft, kept unwritten when the bundle shows the model already.
         """
+        directory = self.live_directory()
+        staging = directory.staging_path()
+        work = FileWork(deferred=True)
         signature = WorldSignature(model, selected_robot).digest()
-        directory = BundleDirectory(self.scenes_directory / ReservedSceneName.LIVE)
-        with self.lock:
-            existing = DocumentFile(directory.path / BundleFile.SCENE).read_if_present(
-                SceneDescription
-            )
-            if existing is not None and existing.bundle_signature == signature:
-                return ReservedSceneName.LIVE
-            staging = directory.staging()
-            models = WorldModels(model.world, staging, LIVE_MESH_DIRECTORY).write(
-                model.objects, selected_robot
-            )
+        models = WorldModels(model.world, staging, LIVE_MESH_DIRECTORY, work).write(
+            model.objects, selected_robot
+        )
+        objects = self.current_objects(model, staging, work)
+
+        def describe() -> None:
             scene = SceneDescription(
                 name=ReservedSceneName.LIVE,
                 format_version=CURRENT_VERSION,
                 models=models.models,
                 robot=models.robot,
-                objects=self.current_objects(model, staging),
+                objects=objects,
                 missing_assets=models.missing_assets,
                 bundle_signature=signature,
                 world_bound=True,
@@ -352,10 +442,11 @@ class LiveBundleWriter:
                 annotations=models.annotations,
             )
             DocumentFile(staging / BundleFile.SCENE).write(scene)
-            directory.publish(staging)
-        return ReservedSceneName.LIVE
 
-    def recording(
+        work.do(describe)
+        return self.draft(ReservedSceneName.LIVE, directory, signature, work, True)
+
+    def recording_draft(
         self,
         model: WorldModelView,
         selected_robot: Optional[AbstractRobot],
@@ -363,9 +454,11 @@ class LiveBundleWriter:
         plans: List[PerformedPlan],
         query_steps: Optional[QuerySteps] = None,
         detected_events: Sequence[DetectedEvent] = (),
-    ) -> str:
+        frames_per_second: Optional[float] = None,
+    ) -> BundleDraft:
         """
-        Write a recorded run as the ``__recording__`` bundle.
+        Draft a recorded run as the ``__recording__`` bundle; the caller holds the
+        world's lock.
 
         :param model: The world's current model.
         :param selected_robot: The selected robot.
@@ -373,22 +466,34 @@ class LiveBundleWriter:
         :param plans: The plans the run performed, in the order each began.
         :param query_steps: The queries the run asked, or None where it published none.
         :param detected_events: What detectors saw during the run, placed on its frames.
-        :return: The bundle's name.
+        :param frames_per_second: The rate the frames were taken at, or None to measure
+            it from their times.
+        :return: The draft.
         :raises EmptyRecording: When there are no frames.
         """
         if not frames:
             raise EmptyRecording()
         directory = BundleDirectory(self.scenes_directory / ReservedSceneName.RECORDING)
-        with self.lock:
-            staging = directory.staging()
-            models = WorldModels(model.world, staging, RECORDING_MESH_DIRECTORY).write(
-                model.objects, selected_robot
-            )
-            frames_per_second = (
-                FrameTiming(frames).frames_per_second() or FALLBACK_FRAMES_PER_SECOND
-            )
+        staging = directory.staging_path()
+        work = FileWork(deferred=True)
+        signature = WorldSignature(model, selected_robot).digest()
+        models = WorldModels(
+            model.world, staging, RECORDING_MESH_DIRECTORY, work
+        ).write(model.objects, selected_robot)
+        objects = self.objects(model, frames, staging, work)
+        detected_events = list(detected_events)
+        frames_per_second = (
+            frames_per_second
+            or FrameTiming(frames).frames_per_second()
+            or FALLBACK_FRAMES_PER_SECOND
+        )
+
+        def describe() -> None:
             statecharts = RecordedStatecharts.of_frames(
                 [frame.statechart for frame in frames]
+            )
+            collision_checks = RecordedCollisionCheckSets.of_frames(
+                [frame.collision_checks for frame in frames]
             )
             scene = SceneDescription(
                 name=ReservedSceneName.RECORDING,
@@ -397,14 +502,17 @@ class LiveBundleWriter:
                 trajectory=BundleFile.TRAJECTORY,
                 statecharts=None if statecharts.is_empty() else BundleFile.STATECHARTS,
                 query_steps=None if query_steps is None else BundleFile.QUERY_STEPS,
+                collision_checks=(
+                    None if collision_checks.is_empty() else BundleFile.COLLISION_CHECKS
+                ),
                 models=models.models,
                 robot=models.robot,
-                objects=self.objects(model, frames, staging),
+                objects=objects,
                 segments=RecordedRun(frames).segments(),
                 plan_trees=self.plan_trees(plans, frames),
-                detected_events=list(detected_events),
+                detected_events=detected_events,
                 missing_assets=models.missing_assets,
-                bundle_signature=WorldSignature(model, selected_robot).digest(),
+                bundle_signature=signature,
                 world_bound=True,
                 classes=models.classes,
                 annotations=models.annotations,
@@ -419,9 +527,58 @@ class LiveBundleWriter:
                 )
             if query_steps is not None:
                 DocumentFile(staging / BundleFile.QUERY_STEPS).write(query_steps)
+            if not collision_checks.is_empty():
+                DocumentFile(staging / BundleFile.COLLISION_CHECKS).write(
+                    collision_checks.document(), indent=None
+                )
             DocumentFile(staging / BundleFile.SCENE).write(scene)
+
+        work.do(describe)
+        return self.draft(
+            ReservedSceneName.RECORDING, directory, signature, work, False
+        )
+
+    def draft(
+        self,
+        name: str,
+        directory: BundleDirectory,
+        signature: str,
+        work: FileWork,
+        keeps_equal: bool,
+    ) -> BundleDraft:
+        """
+        :param name: The bundle's name.
+        :param directory: The bundle directory.
+        :param signature: The signature of the model the bundle shows.
+        :param work: Writes the bundle's files.
+        :param keeps_equal: Whether a written version showing the same model is kept.
+        :return: The draft, numbered after every draft before it.
+        """
+        with self.drafts_lock:
+            self.drafts += 1
+            revision = self.drafts
+        return BundleDraft(name, directory, signature, work, revision, keeps_equal)
+
+    def write(self, draft: BundleDraft) -> str:
+        """
+        Write a drafted bundle beside its old version and swap it in; a version showing
+        the same model is kept when the draft says so, and a draft older than the one
+        written last is dropped. Holds no world's lock.
+
+        :param draft: The draft.
+        :return: The bundle's name.
+        """
+        directory = draft.directory
+        with self.lock:
+            if draft.revision < self.written_revisions.get(directory.path, 0):
+                return draft.name
+            if draft.keeps_equal and directory.signature() == draft.signature:
+                return draft.name
+            staging = directory.staging()
+            draft.work.finish()
             directory.publish(staging)
-        return ReservedSceneName.RECORDING
+            self.written_revisions[directory.path] = draft.revision
+        return draft.name
 
     @staticmethod
     def perception_images(plans: List[PerformedPlan], staging: Path) -> None:
@@ -463,12 +620,16 @@ class LiveBundleWriter:
 
     @staticmethod
     def objects(
-        model: WorldModelView, frames: List[RecordedFrame], output_directory: Path
+        model: WorldModelView,
+        frames: List[RecordedFrame],
+        output_directory: Path,
+        work: FileWork,
     ) -> List[ObjectDescription]:
         """
         :param model: The world's current model.
         :param frames: The recorded frames.
         :param output_directory: The bundle being written.
+        :param work: Writes the objects' files.
         :return: Every recorded object still in the world, spawned where it was first
             recorded.
         """
@@ -476,7 +637,7 @@ class LiveBundleWriter:
         for frame in frames:
             for key, pose in frame.objects.items():
                 first_poses.setdefault(key, pose)
-        files = ObjectFiles(output_directory)
+        files = ObjectFiles(output_directory, work)
         return [
             files.describe(body, ObjectKey.of(body), first_poses[ObjectKey.of(body)])
             for body in model.objects
@@ -485,14 +646,15 @@ class LiveBundleWriter:
 
     @staticmethod
     def current_objects(
-        model: WorldModelView, output_directory: Path
+        model: WorldModelView, output_directory: Path, work: FileWork
     ) -> List[ObjectDescription]:
         """
         :param model: The world's current model.
         :param output_directory: The bundle being written.
+        :param work: Writes the objects' files.
         :return: Every free object, spawned where it is now.
         """
-        files = ObjectFiles(output_directory)
+        files = ObjectFiles(output_directory, work)
         return [
             files.describe(
                 body,

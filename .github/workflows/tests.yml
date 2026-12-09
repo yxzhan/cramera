@@ -1,7 +1,7 @@
 # Runs every package's tests on its own, as CRAM's rules ask, with the coverage floor
 # of 85 %, and checks that the Python code is formatted. CI has no CRAM workspace, so
-# cramera-questions, cramera-bridge and the plan builder run only their tests without
-# CRAM, measured over the modules those tests reach.
+# cramera-questions, cramera-bridge, the plan builder and the stored runs plugin run
+# only their tests without CRAM, measured over the modules those tests reach.
 name: Tests
 
 on:
@@ -41,14 +41,17 @@ jobs:
               --cov=cramera_bridge.live.activity
               --cov=cramera_bridge.live.marker_topics
               --cov=cramera_bridge.live.query_steps
+              --cov=cramera_bridge.live.recorded_collision_checks
               --cov=cramera_bridge.live.recording
               --cov=cramera_bridge.live.segments
+              --cov=cramera_bridge.live.world_lock
               --cov=cramera_bridge.plans.objects
               --cov=cramera_bridge.questions.matching
               --cov=cramera_bridge.questions.presets
               --cov=cramera_bridge.questions.recorded.bundle
               --cov=cramera_bridge.questions.recorded.urdf
               --cov=cramera_bridge.scenes.presentation
+              --cov=cramera_bridge.stored_runs.database_uri
           # The converter's tests need usd-core; the viewer is installed as well, so
           # the screenshot step is tested.
           - package: usd
@@ -60,6 +63,12 @@ jobs:
           - package: plugins/scene-runs
             module: cramera_scene_runs
             install: -e ./packages/plugins/scene-runs
+          - package: plugins/shared-sim
+            module: cramera_shared_sim
+            install: -e ./packages/plugins/shared-sim
+          - package: plugins/stored-runs
+            module: cramera_stored_runs
+            install: -e ./packages/plugins/stored-runs
           - package: plugins/laboratory
             module: cramera_laboratory
             install: -e './packages/plugins/laboratory[physics]' -e ./packages/bridge
@@ -101,7 +110,11 @@ jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
+      # A pull request is checked out as its merge into the base, whose first parent is
+      # the base: the CHANGELOG.md check below compares the two.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-python@v5
         with:
@@ -114,3 +127,17 @@ jobs:
         run: |
           python scripts/format_python.py
           git diff --exit-code
+
+      - name: Check the changelog entries
+        run: python scripts/fold_changelog.py --check
+
+      - name: Check that a pull request leaves CHANGELOG.md to the changelog workflow
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --name-only HEAD^1 HEAD | grep -qx CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::Add the entry as changelog.d/<name>.<section>.md instead of editing CHANGELOG.md, see changelog.d/README.md."
+            exit 1
+          fi
+
+      - name: Test the repository's scripts
+        run: python -m pytest -q scripts/test

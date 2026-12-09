@@ -1,0 +1,57 @@
+# Folds the changelog entries a merge brought to main into CHANGELOG.md. A pull request
+# adds its entry as changelog.d/<name>.<section>.md instead of editing CHANGELOG.md, so
+# that open pull requests do not conflict there after each merge (see
+# changelog.d/README.md). The fold is committed to main by the workflow's own token,
+# which starts no further workflow runs.
+name: Fold the changelog entries
+
+on:
+  push:
+    branches: [main]
+    paths: ["changelog.d/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A fold in progress is never cancelled. Only the newest run waits behind it, since a
+# newer run cancels a waiting one; that leaves no entry behind because every run checks
+# out main as it is then and folds everything waiting there.
+concurrency:
+  group: changelog
+  cancel-in-progress: false
+
+jobs:
+  fold:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install what the script imports
+        run: pip install typing_extensions
+
+      - name: Fold the entries into CHANGELOG.md
+        run: python scripts/fold_changelog.py
+
+      - name: Commit the fold to main
+        run: |
+          git add -A CHANGELOG.md changelog.d
+          if git diff --cached --quiet; then
+            echo "no entries to fold"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Fold the changelog entries into CHANGELOG.md"
+          # A merge that lands meanwhile moves main on; its own run folds its entries.
+          for attempt in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1

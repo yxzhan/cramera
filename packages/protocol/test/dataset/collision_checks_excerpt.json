@@ -1,0 +1,11 @@
+{"pairs": [
+  {"bodies": ["pr2/r_forearm_link", "kitchen/sink_area"], "names": ["pr2/r_forearm_link", "kitchen/sink_area"], "violatedDistance": 0.0, "bufferZoneDistance": 0.05},
+  {"bodies": ["pr2/r_gripper_palm_link", "6f1c9a3e-6d51-4d0f-9c55-1c2f8f0a7d10"], "names": ["pr2/r_gripper_palm_link", "milk"], "violatedDistance": 0.01, "bufferZoneDistance": 0.03}
+ ],
+ "sets": [
+  [{"pair": 0, "distance": 0.0631, "points": [[1.204, -0.31, 0.95], [1.231, -0.31, 0.896]], "proximity": "clear"}],
+  [{"pair": 0, "distance": 0.0312, "points": [[1.204, -0.31, 0.912], [1.231, -0.31, 0.896]], "proximity": "buffer_zone"},
+   {"pair": 1, "distance": -0.0021, "points": [[1.402, 0.1, 0.95], [1.4, 0.1, 0.95]], "proximity": "violated"}],
+  []
+ ],
+ "frames": [-1, -1, 0, 0, 1, 1, 1, 2]}

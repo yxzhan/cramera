@@ -18,7 +18,9 @@ from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
 
@@ -56,7 +58,7 @@ class RobotPlacement:
     The annotation class that loads and annotates the robot's model.
     """
 
-    pose: HomogeneousTransformationMatrix
+    pose: HomogeneousTransformationMatrix3Dimensional
     """
     Where the robot's localization frame starts, relative to the world's root.
     """
@@ -87,7 +89,7 @@ class RobotPlacement:
         :return: The native description placing the robot at its start pose.
         """
         return RobotSpecification(
-            semantic_annotation_type=self.robot_type, world_T_odom=self.pose
+            semantic_annotation_type=self.robot_type, localization_pose=self.pose
         )
 
     def place(self, world: World) -> AbstractRobot:
@@ -99,13 +101,13 @@ class RobotPlacement:
         :param world: The world receiving the robot.
         :return: The placed robot.
         """
-        robot = self.specification().spawn(world)
+        robot = self.specification().spawn(world=world)
         described = robot.root.name.prefix
         connections = [body.parent_connection for body in robot.bodies]
         dofs = [dof for connection in connections for dof in connection.dofs]
         with world.modify_world():
             for entity in [*robot.bodies, *dofs]:
-                entity.update_name(self.namespaced(entity.name, described))
+                entity.update_name(name=self.namespaced(entity.name, described))
         # a connection serializes without an identity, which the world's record of a
         # renamed entity needs, so its name is set without being recorded
         for connection in connections:
@@ -124,7 +126,9 @@ class RobotPlacement:
             f"{described}{NAME_SEPARATOR}"
         ):
             return name
-        return PrefixedName(name.name, prefix=self.namespace + prefix[len(described) :])
+        return PrefixedName(
+            name=name.name, prefix=self.namespace + prefix[len(described) :]
+        )
 
     def resolve(self, world: World) -> AbstractRobot:
         """
@@ -134,7 +138,9 @@ class RobotPlacement:
         """
         robots = [
             robot
-            for robot in world.get_semantic_annotations_by_type(self.robot_type)
+            for robot in world.get_semantic_annotations_by_type(
+                semantic_annotation_type=self.robot_type
+            )
             if robot.root.name.prefix == self.namespace
         ]
         if len(robots) != 1:
@@ -204,7 +210,7 @@ class RobotScene:
         with world.modify_world():
             for placement in self.placements:
                 placement.resolve(world).update_name(
-                    PrefixedName(placement.label, prefix=placement.namespace)
+                    name=PrefixedName(name=placement.label, prefix=placement.namespace)
                 )
         for placement in self.placements:
             placement.restore_joint_positions(world)

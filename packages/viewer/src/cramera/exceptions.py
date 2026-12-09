@@ -161,6 +161,24 @@ class LivePublisherUnreachable(ViewerError):
         )
 
 
+@dataclass
+class LivePublisherBusy(LivePublisherUnreachable):
+    """
+    A live publisher on this machine that took the relay's request but did not answer in
+    time: it is there, but busy, such as while it bundles a large world or another
+    thread holds its world.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.GATEWAY_TIMEOUT
+
+    def message(self) -> str:
+        return (
+            f"The live publisher at {self.address} is busy: {self.reason}. It is asked "
+            f"again."
+        )
+
+
 # %% plugins
 
 

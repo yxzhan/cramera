@@ -21,14 +21,13 @@ from cramera_bridge.exceptions import UnrepresentableJointLimits, UrdfSourceNotF
 from cramera_bridge.export.assets import BundledAssets, MeshFormat, MeshReference
 from cramera_bridge.export.textures import SurfaceFile, TexturedSurface
 from cramera_bridge.names import class_path
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
     FixedConnection,
-    PrismaticConnection,
-    RevoluteConnection,
+    ScrewAxisConnection,
 )
 from semantic_digital_twin.world_description.geometry import (
     Box,
@@ -425,7 +424,8 @@ class ModelReport:
 
     missing: List[str]
     """
-    The mesh files that could not be copied.
+    The mesh files that could not be copied; the files a mesh references join once the
+    bundle's file work is done.
     """
 
     body_classes: Dict[str, str] = field(default_factory=dict)
@@ -533,21 +533,29 @@ class UrdfDocument:
             else:
                 self.add_root_joint(
                     body,
-                    self.world.compute_forward_kinematics_np(self.world.root, body),
+                    self.world.compute_forward_kinematics_np(
+                        root=self.world.root, tip=body
+                    ),
                 )
         urdf = self.assets.bundle_root / f"{name}{URDF_SUFFIX}"
         self.assets.require_inside(urdf)
-        ElementTree.indent(self.root)
-        ElementTree.ElementTree(self.root).write(
-            urdf, encoding="utf-8", xml_declaration=True
-        )
+        root = self.root
+
+        def write_document() -> None:
+            # after the visual geometry and the surfaces, whose file names it takes
+            ElementTree.indent(root)
+            ElementTree.ElementTree(root).write(
+                urdf, encoding="utf-8", xml_declaration=True
+            )
+
+        self.assets.work.do(write_document)
         return ModelReport(
             name=name,
             urdf=self.assets.relative(urdf),
             links=list(self.links),
             movable_joints=list(self.movable_joints),
             posed_joints=list(self.posed_joints),
-            missing=list(self.assets.missing),
+            missing=self.assets.missing,
             body_classes=dict(self.body_classes),
             connection_classes=dict(self.connection_classes),
             body_links=dict(self.link_names.names),
@@ -601,7 +609,26 @@ class UrdfDocument:
         element = ElementTree.SubElement(link, kind)
         UrdfNumbers.origin(element, shape.origin.to_np())
         geometry = ElementTree.SubElement(element, UrdfElement.GEOMETRY)
-        surface = TexturedSurface.of(shape) if kind is UrdfElement.VISUAL else None
+        if kind is UrdfElement.VISUAL and TexturedSurface.may_carry(shape):
+            # telling a textured surface reads the mesh's file, so it is file work
+            self.assets.work.do(
+                lambda: self.add_geometry(geometry, shape, TexturedSurface.of(shape))
+            )
+        else:
+            self.add_geometry(geometry, shape, None)
+        return element
+
+    def add_geometry(
+        self,
+        geometry: ElementTree.Element,
+        shape: Shape,
+        surface: Optional[TexturedSurface],
+    ) -> None:
+        """
+        :param geometry: The geometry element.
+        :param shape: The shape.
+        :param surface: Its textured surface, or None for a shape drawn in its colour.
+        """
         if surface is not None:
             self.add_textured_surface(geometry, surface)
         elif isinstance(shape, Box):
@@ -627,7 +654,6 @@ class UrdfDocument:
             )
         else:
             self.add_mesh(geometry, shape)
-        return element
 
     def add_mesh(self, geometry: ElementTree.Element, mesh: Mesh) -> None:
         """
@@ -652,21 +678,22 @@ class UrdfDocument:
         self, geometry: ElementTree.Element, surface: TexturedSurface
     ) -> None:
         """
-        Write a textured surface into the bundle and reference it.
+        Write a textured surface into the bundle and reference it; the reference names
+        the file once it is written, as its name holds a digest of its content.
 
         :param geometry: The geometry element.
         :param surface: The surface, already at its shape's scale.
         """
-        written = SurfaceFile(self.assets).write(
-            [surface.mesh],
-            self.assets.folder_for(surface.source, self.mesh_directory),
-            surface.source.stem,
-        )
-        ElementTree.SubElement(
-            geometry,
-            UrdfElement.MESH,
-            {UrdfAttribute.FILENAME: self.assets.relative(written)},
-        )
+        mesh = ElementTree.SubElement(geometry, UrdfElement.MESH)
+        directory = self.assets.folder_for(surface.source, self.mesh_directory)
+
+        def write_surface() -> None:
+            written = SurfaceFile(self.assets).write(
+                [surface.mesh], directory, surface.source.stem
+            )
+            mesh.set(UrdfAttribute.FILENAME, self.assets.relative(written))
+
+        self.assets.work.do(write_surface)
 
     # %% joints
 
@@ -705,7 +732,14 @@ class UrdfDocument:
             if joint_type is UrdfJointType.FLOATING:
                 self.posed_joints.append(name)
             return
-        connection_T_child = connection.connection_T_child_expression.to_np()
+        # URDF turns a joint about the line through its origin, so the joint frame
+        # sits on the screw axis, which need not pass through the connection frame's
+        # origin
+        connection_T_axis = connection.connection_T_frame_on_axis.to_np()
+        connection_T_child = (
+            numpy.linalg.inv(connection_T_axis)
+            @ connection.connection_T_child_expression.to_np()
+        )
         moved = child
         if not numpy.allclose(connection_T_child, numpy.eye(4)):
             moved = self.link_names.connection_frame_of(connection)
@@ -724,12 +758,11 @@ class UrdfDocument:
             joint_type,
             parent,
             moved,
-            connection.parent_T_connection_expression.to_np(),
+            connection.parent_T_connection_expression.to_np() @ connection_T_axis,
         )
+        axis = connection.screw_axis.unit_direction.to_np()[:3]
         ElementTree.SubElement(
-            joint,
-            UrdfElement.AXIS,
-            {UrdfAttribute.TRANSLATION: UrdfNumbers.text(connection.axis.to_np()[:3])},
+            joint, UrdfElement.AXIS, {UrdfAttribute.TRANSLATION: UrdfNumbers.text(axis)}
         )
         self.movable_joints.append(name)
         if joint_type in LIMITED_JOINT_TYPES:
@@ -800,15 +833,18 @@ class UrdfDocument:
         """
         :param connection: A connection.
         :return: The joint type it becomes; a revolute connection without position
-            limits is continuous, a connection URDF has no type for is floating.
+            limits is continuous, a connection URDF has no type for, such as a
+            helical one, is floating.
         """
         if isinstance(connection, FixedConnection):
             return UrdfJointType.FIXED
-        if isinstance(connection, RevoluteConnection):
+        if not isinstance(connection, ScrewAxisConnection):
+            return UrdfJointType.FLOATING
+        if connection.behaves_like_a_revolute_connection:
             if connection.dof.has_position_limits():
                 return UrdfJointType.REVOLUTE
             return UrdfJointType.CONTINUOUS
-        if isinstance(connection, PrismaticConnection):
+        if connection.behaves_like_a_prismatic_connection:
             return UrdfJointType.PRISMATIC
         return UrdfJointType.FLOATING
 
@@ -870,7 +906,7 @@ class UrdfBundle:
         if not source.is_file():
             raise UrdfSourceNotFound(str(source))
         if source.suffix == XACRO_SUFFIX:
-            text = URDFParser.from_xacro(str(source)).urdf
+            text = URDFParser.from_xacro(xacro_path=str(source)).urdf
         else:
             text = source.read_text(encoding="utf-8", errors="replace")
         document = ElementTree.fromstring(text)

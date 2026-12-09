@@ -26,7 +26,6 @@ from cramera.http.addresses import (
 )
 from cramera.http.messages import (
     BodyStream,
-    CacheDirective,
     Header,
     HttpMethod,
     Request,
@@ -47,8 +46,8 @@ The logger of the HTTP server.
 @dataclass(frozen=True)
 class RequestAnswerer:
     """
-    Answers a request through the origin policy and the router, and turns protocol and
-    viewer errors into error responses.
+    Answers a request through the origin policy and the router, and turns protocol,
+    viewer and unexpected errors into error responses.
     """
 
     router: Router
@@ -86,7 +85,10 @@ class RequestAnswerer:
     def routed(self, request: Request) -> Response:
         """
         The HTTP boundary is where a refused request becomes an answer, so this is where
-        viewer and protocol errors are caught.
+        viewer and protocol errors are caught. An error a route does not expect, such as
+        a fault in a plugin, is answered as a server error and logged with its
+        traceback; left to the socket server, it would close the connection without an
+        answer and the page could only report a network error.
 
         :param request: A request the policy allows.
         :return: The router's response, or the error response of a refused request.
@@ -97,6 +99,11 @@ class RequestAnswerer:
             return Response.of_error(error.status(), error.message())
         except ProtocolError as error:
             return Response.of_error(HTTPStatus.BAD_REQUEST, error.message())
+        except Exception as error:
+            logger.exception("%s %s failed unexpectedly", request.method, request.path)
+            return Response.of_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(error).__name__}: {error}"
+            )
 
 
 # %% request handler
@@ -153,9 +160,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             # the unread rest of the body would be taken for the next request
             self.close_connection = True
         self.send_response(response.status)
-        self.send_header(Header.CONTENT_TYPE, response.media_type)
-        self.send_header(Header.CONTENT_LENGTH, str(len(response.body)))
-        self.send_header(Header.CACHE_CONTROL, CacheDirective.NO_STORE)
+        if response.status is not HTTPStatus.NOT_MODIFIED:
+            # a 304 has no content; its type and length would replace the kept file's
+            self.send_header(Header.CONTENT_TYPE, response.media_type)
+            self.send_header(Header.CONTENT_LENGTH, str(len(response.body)))
+        self.send_header(Header.CACHE_CONTROL, response.cache)
         for name, value in response.headers.items():
             self.send_header(name, value)
         self.end_headers()

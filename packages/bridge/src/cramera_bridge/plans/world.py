@@ -8,12 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from typing_extensions import Dict, List
+from typing_extensions import Dict, List, Optional
 
 from cramera_bridge.scenes.bundle_world import ColorText, PoseText
 from cramera_bridge.scenes.environment import SceneEnvironment
 from cramera_bridge.plans.objects import ObjectLibraries
-from cramera_bridge.plans.workspace import OBJECT_DIRECTORY
+from cramera_bridge.exceptions import ObjectMeshesNotInstalled
+from cramera_bridge.plans.workspace import OBJECT_DIRECTORY, OBJECT_PACKAGE_URI
 from cramera_protocol.plan_builder import PlannedObject
 from semantic_digital_twin.adapters.package_resolver import (
     CompositePathResolver,
@@ -21,7 +22,7 @@ from semantic_digital_twin.adapters.package_resolver import (
     SearchPathFileResolver,
 )
 from semantic_digital_twin.adapters.urdf import URDFParser
-from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
+from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
 )
@@ -63,7 +64,7 @@ class EmptyFloor(SceneEnvironment):
 
 
 @dataclass(eq=False)
-class PlannedGraspable(HasGraspCandidates):
+class PlannedGraspable(IsGraspable):
     """
     A free object of a plan, which coraplex's actions take hold of and put down: grasped
     around its own origin, as nothing more is known of its shape.
@@ -77,7 +78,9 @@ class PlannedGraspable(HasGraspCandidates):
         """
         (annotation,) = [
             annotation
-            for annotation in body._world.get_semantic_annotations_by_type(cls)
+            for annotation in body._world.get_semantic_annotations_by_type(
+                semantic_annotation_type=cls
+            )
             if annotation.root is body
         ]
         return annotation
@@ -95,9 +98,9 @@ class PlannedObjects:
     The objects.
     """
 
-    directory: Path = field(default=OBJECT_DIRECTORY)
+    directory: Optional[Path] = field(default=OBJECT_DIRECTORY)
     """
-    The directory of the object meshes.
+    The directory of the object meshes, None where their package is not installed.
     """
 
     libraries: ObjectLibraries = field(default_factory=ObjectLibraries.of_environment)
@@ -110,6 +113,8 @@ class PlannedObjects:
         :param world: The world receiving the objects at their start poses, below its
             root, each annotated as graspable.
         :return: Each object's body, a library model's root link, by its identity.
+        :raises ObjectMeshesNotInstalled: For a mesh where the object meshes are not
+            installed.
         """
         bodies = {
             planned.identifier: self.spawn_one(world, planned)
@@ -117,7 +122,9 @@ class PlannedObjects:
         }
         with world.modify_world():
             for body in bodies.values():
-                world.add_semantic_annotation(PlannedGraspable(root=body))
+                world.add_semantic_annotation(
+                    semantic_annotation=PlannedGraspable(root=body)
+                )
         return bodies
 
     def spawn_one(self, world: World, planned: PlannedObject) -> Body:
@@ -126,20 +133,24 @@ class PlannedObjects:
         :param planned: The object.
         :return: Its body, free to move: the mesh's, or the root link of the URDF of a
             library model with every link named below the object's identity.
+        :raises ObjectMeshesNotInstalled: For a mesh where the object meshes are not
+            installed.
         """
         path = self.libraries.path_of(planned.model, self.directory)
+        if path is None:
+            raise ObjectMeshesNotInstalled(OBJECT_PACKAGE_URI)
         pose = PoseText(planned.pose).native(world.root)
         if path.suffix.lower() != URDF_SUFFIX:
             return BodySpecification.mesh(
-                planned.identifier,
-                str(path),
+                name=planned.identifier,
+                filename=str(path),
                 color=(
                     ColorText(planned.color).native()
                     if planned.color is not None
                     else None
                 ),
                 connection_specification=Connection6DoFSpecification(),
-            ).spawn(world, parent_T_self=pose)
+            ).spawn(world=world, parent_T_self=pose)
         # a library model names its meshes relative to its URDF, not to the process
         resolver = CompositePathResolver(
             resolvers=[
@@ -148,7 +159,7 @@ class PlannedObjects:
             ]
         )
         model = URDFParser.from_file(
-            str(path),
+            file_path=str(path),
             prefix=planned.identifier + PREFIX_SEPARATOR,
             path_resolver=resolver,
         ).create_world()
@@ -157,7 +168,7 @@ class PlannedObjects:
             connection = Connection6DoF.create_with_dofs(
                 world=world, parent=world.root, child=model.root
             )
-            world.merge_world(model, root_connection=connection)
-        body = world.get_kinematic_structure_entity_by_id(root)
+            world.merge_world(other=model, root_connection=connection)
+        body = world.get_kinematic_structure_entity_by_id(entity_id=root)
         body.parent_connection.origin = pose
         return body

@@ -36,6 +36,7 @@ from cramera.scenes import SceneCatalog, SceneDirectory, SceneSource
 from cramera_protocol.browser import BrowserModule
 from cramera_protocol.bundle.index import SceneIndex
 from cramera_protocol.document import JsonDocument
+from cramera_protocol.timestamps import utc_stamp
 from cramera_protocol.viewer import BuildStamp, Serving, ViewerInfo, ViewerRoute
 
 # %% vocabulary
@@ -277,14 +278,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         parser.error(error.message())
     build = None
     if parsed.commit:
-        built_at = (
-            datetime.now(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
         build = BuildStamp(
-            commit=parsed.commit, built_at=built_at, source=parsed.source
+            commit=parsed.commit,
+            built_at=utc_stamp(datetime.now(timezone.utc)),
+            source=parsed.source,
         )
     index = StaticSite(
         parsed.output,

@@ -30,8 +30,11 @@ from cramera_protocol.live_messages import (
     TransformFreshness,
     TransformWriter,
 )
-from cramph.data_types import LifeCycleValues, ObservationStateValues
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from cramera_protocol.robot_task import RobotTask
+from cramph.data_types import LifeCycleValue, ObservationStateValue
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world_description.geometry import Mesh
 
 from ..dataset.live_worlds import HeightChart
@@ -64,6 +67,15 @@ def test_nothing_is_published_before_a_world_is_attached(locations):
     assert publisher.live_scene().scene is None
     with pytest.raises(NoWorldAttached):
         publisher.surfaces()
+
+
+def test_the_information_names_the_robot_task_the_run_performs(locations):
+    robot_task = RobotTask(environment="kitchen", robot="pr2", task="carry_milk")
+    assert LivePublisher(locations=locations).info().robot_task is None
+    assert (
+        LivePublisher(locations=locations, robot_task=robot_task).info().robot_task
+        == robot_task
+    )
 
 
 # %% objects
@@ -136,12 +148,12 @@ def test_the_statechart_shows_its_last_native_state(publisher, kitchen):
     statechart = publisher.current_statechart()
     monitor = chart.chart.nodes[0]
     assert statechart.nodes[0].identifier == ChartStructure.identifier(monitor.index)
-    assert statechart.nodes[0].life_cycle == LifeCycleValues.RUNNING.name
-    assert statechart.nodes[0].observation == ObservationStateValues.TRUE.name
+    assert statechart.nodes[0].life_cycle == LifeCycleValue.RUNNING.name
+    assert statechart.nodes[0].observation == ObservationStateValue.TRUE.name
 
 
 def test_the_statechart_is_titled_by_the_running_action(publisher, kitchen, small_plan):
-    small_plan.set(small_plan.action, LifeCycleValues.RUNNING)
+    small_plan.set(small_plan.action, LifeCycleValue.RUNNING)
     publisher.begin_plan(small_plan.executor)
     chart = HeightChart.build(kitchen.world, kitchen.milk)
     chart.executor.tick()
@@ -166,8 +178,10 @@ def test_a_moved_connection_reads_as_moving_then_settles(kitchen):
     name = str(kitchen.milk_connection.name)
     tracker = TransformTracker()
     tracker.observe(kitchen.world, 0.0)
-    kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        2.0, 0.0, 0.9, reference_frame=kitchen.root
+    kitchen.milk_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=2.0, y=0.0, z=0.9, reference_frame=kitchen.root
+        )
     )
     tracker.observe(kitchen.world, 10.0)
     moving = {entry.name: entry for entry in tracker.graph(10.0).connections}

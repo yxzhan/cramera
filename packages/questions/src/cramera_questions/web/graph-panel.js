@@ -5,6 +5,7 @@
  */
 
 import { GraphViewKey, GraphViewName, MomentKey, StatechartsKey, ViewerEvent } from '../../protocol.js';
+import { showBusy } from '../../core/busy.js';
 import { GraphView } from './graph-view.js';
 import { momentAt, NO_CHART_AT_FRAME, NO_MOMENT, statechartView } from './recorded-statechart.js';
 
@@ -100,10 +101,10 @@ export class GraphPanel {
     this.#loading?.abort();
     const loading = new AbortController();
     this.#loading = loading;
-    this.#message.textContent = 'Loading…';
-    this.#message.hidden = false;
+    this.showLoading();
     const graph = await client.graph(scene, this.view, loading.signal).catch((error) => (loading.signal.aborted ? null : { [GraphViewKey.OK]: false, [GraphViewKey.ERROR]: error.message }));
     if (!graph || loading.signal.aborted) return;
+    showBusy(this.#message, false);
     const nodes = graph[GraphViewKey.NODES] ?? [];
     const recorded = graph[GraphViewKey.RECORDED] ?? null;
     this.#graph.clear();
@@ -119,6 +120,16 @@ export class GraphPanel {
       this.#message.hidden = true;
       this.#graph.show(graph);
     }
+  }
+
+  /**
+   * Say that the view of the shown scene is on its way, with the waiting sign over the
+   * view drawn last.
+   */
+  showLoading() {
+    this.#message.textContent = 'Loading…';
+    this.#message.hidden = false;
+    showBusy(this.#message, true);
   }
 
   /**

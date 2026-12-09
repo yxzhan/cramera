@@ -53,6 +53,7 @@ from cramera_protocol.live_messages import (
     SceneDestination,
 )
 from cramera_protocol.query_steps import StepPhase
+from cramera_protocol.robot_task import RobotTask
 from cramph.node import StatechartNode
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.world import World
@@ -110,6 +111,13 @@ class RobotTaskDemo(ABC):
     environment_name: Optional[str] = None
     """
     The environment's display name; recordings in the same environment share it.
+    """
+
+    robot_task: Optional[RobotTask] = None
+    """
+    The robot task the run performs, by the identifiers its recording is named after, or
+    None for a demo whose name says no robot and task; a page address names it to open
+    the recording or to follow the run.
     """
 
     camera: Optional[Camera] = None
@@ -224,13 +232,19 @@ class RobotTaskDemo(ABC):
         scene = environment.contents.scene
         if any(model.robot for model in scene.models):
             raise EnvironmentBundleHoldsRobot(environment.directory)
+        robot_task = RobotTask(
+            environment=environment.directory.name,
+            robot=robot_name,
+            task=task_identifier,
+        )
         return cls(
             environment=environment,
             robot=robot,
             name=NAME_PART_SEPARATOR.join(
-                (environment.directory.name, robot_name, task_identifier)
+                (robot_task.environment, robot_task.robot, robot_task.task)
             ),
             task=task,
+            robot_task=robot_task,
             environment_name=scene.environment_name or scene.name,
             presentation=ScenePresentation.of_bundle(environment.directory),
             **fields,
@@ -269,7 +283,7 @@ class RobotTaskDemo(ABC):
         :return: The context naming the robot of the task.
         """
         robot = world.get_semantic_annotations_by_type(
-            self.robot.semantic_annotation_type
+            semantic_annotation_type=self.robot.semantic_annotation_type
         )[0]
         return TaskContext(world=world, robot=robot)
 
@@ -309,7 +323,10 @@ class RobotTaskDemo(ABC):
         world = self.build_world()
         prepared = None if self.step_queries else self.prepare(world)
         visualization = LiveVisualization(
-            world=world, port=self.port, locations=self.locations
+            world=world,
+            port=self.port,
+            locations=self.locations,
+            robot_task=self.robot_task,
         ).start()
         try:
             self.on_live_started(visualization)
@@ -333,6 +350,7 @@ class RobotTaskDemo(ABC):
                     environment=self.environment_name,
                     task=self.task,
                     adds_a_run=self.adds_a_run,
+                    robot_task=self.robot_task,
                 )
             )
         finally:
@@ -433,13 +451,7 @@ class RobotTaskDemo(ABC):
         shutil.rmtree(staging)
         scene = scene_file.read(SceneDescription)
         SceneIndexFile(shared, SceneSource.SHARED).register(
-            SceneIndexEntry(
-                name=name,
-                robot=scene.robot_name
-                or ("" if scene.robot is None else scene.robot.name),
-                environment=scene.environment_name,
-                task=scene.task,
-            )
+            SceneIndexEntry.of_scene(name, scene)
         )
         return SavedScene(scene=name)
 

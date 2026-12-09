@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { BUSY_CLASS } from 'cramera-viewer/core/busy.js';
 import { EventBus } from 'cramera-viewer/core/event-bus.js';
 import { ViewerApi } from 'cramera-viewer/core/viewer-api.js';
 import {
@@ -186,6 +187,20 @@ test('a scene shown while another loads replaces it', async () => {
   release({ [GraphViewKey.NODES]: [], [GraphViewKey.EMPTY]: 'first' });
   await first;
   assert.match(panel.element.innerText, /second/);
+});
+
+test('a tab shows the waiting sign while its view loads', async () => {
+  let release;
+  const slow = { graph: () => new Promise((resolve) => { release = resolve; }) };
+  const panel = new GraphPanel(new FakeDocument(), GraphViewName.PLAN, new EventBus());
+  const shown = panel.showScene('first', slow);
+  const message = emptyMessage(panel);
+  assert.equal(message.textContent, 'Loading…');
+  assert.equal(message.classList.contains(BUSY_CLASS), true);
+  release({ [GraphViewKey.NODES]: [], [GraphViewKey.EMPTY]: 'nothing planned' });
+  await shown;
+  assert.equal(message.textContent, 'nothing planned');
+  assert.equal(message.classList.contains(BUSY_CLASS), false);
 });
 
 // %% recorded statecharts

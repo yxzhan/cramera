@@ -40,7 +40,7 @@ Where the plan builder's routes are served.
 
 ENVIRONMENT = "apartment"
 """
-The environment bundle the plan runs in, built from coraplex's apartment.
+The environment bundle the plan runs in, built from iai_maps' apartment.
 """
 
 ROBOT = "PR2"
@@ -128,7 +128,7 @@ def apartment_bundle(scenes: Path, apartment_urdf: Path) -> None:
     scene description naming the world's URDF, and no robot.
 
     :param scenes: A scenes directory.
-    :param apartment_urdf: coraplex's apartment.
+    :param apartment_urdf: iai_maps' apartment.
     """
     bundle = scenes / ENVIRONMENT
     bundle.mkdir()
@@ -214,7 +214,7 @@ class BuilderRun:
 
 
 @pytest.fixture(scope="module")
-def builder_run(tmp_path_factory, coraplex_resources) -> Iterator[BuilderRun]:
+def builder_run(tmp_path_factory, apartment_urdf) -> Iterator[BuilderRun]:
     """
     :return: The plan composed, saved, exported and run once through a viewer whose
         shared scenes hold the apartment.
@@ -222,7 +222,7 @@ def builder_run(tmp_path_factory, coraplex_resources) -> Iterator[BuilderRun]:
     work = tmp_path_factory.mktemp("plan_builder")
     scenes = work / "shared_scenes"
     scenes.mkdir()
-    apartment_bundle(scenes, coraplex_resources.world("apartment.urdf"))
+    apartment_bundle(scenes, apartment_urdf)
     viewer = start_viewer(work, work / "data", scenes)
     try:
         catalog = PlanBuilderCatalog.from_json(

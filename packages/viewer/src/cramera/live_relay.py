@@ -22,7 +22,11 @@ from urllib.parse import urlencode
 
 from typing_extensions import FrozenSet, List, Mapping, Optional
 
-from cramera.exceptions import LivePublisherUnreachable, UnknownLiveRead
+from cramera.exceptions import (
+    LivePublisherBusy,
+    LivePublisherUnreachable,
+    UnknownLiveRead,
+)
 from cramera.http.addresses import url_of
 from cramera.http.messages import Header, HttpMethod, MediaType, Request, Response
 from cramera.http.routing import ExactRoute, PrefixRoute, Route
@@ -43,6 +47,7 @@ RELAYED_READS: Mapping[LiveRoute, FrozenSet[LiveParameter]] = {
     LiveRoute.PERCEPTION_IMAGE: frozenset({LiveParameter.KEY}),
     LiveRoute.MARKERS: frozenset(),
     LiveRoute.MARKER_TOPICS: frozenset(),
+    LiveRoute.COLLISION_CHECKS: frozenset(),
 }
 """
 The routes the page reads to follow a run, each with the query parameters it takes; no
@@ -85,7 +90,7 @@ is held at every query are also offered to devices that control runs.
 RELAY_TIMEOUT = 30.0
 """
 Seconds to wait for the publisher's answer, which includes bundling its world the first
-time the page asks for the live scene.
+time the page asks for the live scene; a publisher that takes longer counts as busy.
 """
 
 MEDIA_TYPES: Mapping[str, MediaType] = {
@@ -151,6 +156,7 @@ class LiveRelay:
         :return: The publisher's answer, as it gave it.
         :raises UnknownLiveRead: When the page does not read the route.
         :raises LivePublisherUnreachable: When no live publisher answers.
+        :raises LivePublisherBusy: When the publisher does not answer in time.
         """
         path = f"/{route}"
         if path not in RELAYED_READS:
@@ -171,6 +177,7 @@ class LiveRelay:
             relay's prefix.
         :return: The publisher's answer, as it gave it.
         :raises LivePublisherUnreachable: When no live publisher answers.
+        :raises LivePublisherBusy: When the publisher does not answer in time.
         """
         path = f"/{request.path.removeprefix(ViewerRoute.LIVE_RELAY)}"
         return self.forward(
@@ -189,7 +196,8 @@ class LiveRelay:
     ) -> Response:
         """
         The relay is where a publisher that does not answer becomes an answer, so this
-        is where connection errors are caught.
+        is where connection errors are caught: a publisher that took the connection
+        but did not answer in time is busy, any other failure means none answers.
 
         :param method: The request's method.
         :param target: The path and query of the request.
@@ -197,18 +205,25 @@ class LiveRelay:
         :param media_type: The body's media type, for a change.
         :return: The publisher's answer.
         :raises LivePublisherUnreachable: When no live publisher answers.
+        :raises LivePublisherBusy: When the publisher does not answer in time.
         """
         headers = {} if media_type is None else {Header.CONTENT_TYPE: media_type}
         connection = HTTPConnection(self.host, self.port, timeout=self.timeout)
-        try:
-            with closing(connection):
+        with closing(connection):
+            try:
+                connection.connect()
+            except OSError as error:
+                raise self.unreachable(error) from error
+            try:
                 connection.request(method, target, body or None, headers)
                 answer = connection.getresponse()
                 body = answer.read()
-        except (OSError, HTTPException) as error:
-            raise LivePublisherUnreachable(
-                self.address(), str(error) or type(error).__name__
-            ) from error
+            except TimeoutError as error:
+                raise LivePublisherBusy(
+                    self.address(), f"no answer within {self.timeout:g} s"
+                ) from error
+            except (OSError, HTTPException) as error:
+                raise self.unreachable(error) from error
         media_type = MEDIA_TYPES.get(answer.getheader(Header.CONTENT_TYPE, ""))
         if media_type is None:
             raise LivePublisherUnreachable(
@@ -216,4 +231,13 @@ class LiveRelay:
             )
         return Response(
             status=HTTPStatus(answer.status), body=body, media_type=media_type
+        )
+
+    def unreachable(self, error: Exception) -> LivePublisherUnreachable:
+        """
+        :param error: Why the publisher could not be read.
+        :return: The error saying that no live publisher answers.
+        """
+        return LivePublisherUnreachable(
+            self.address(), str(error) or type(error).__name__
         )

@@ -1,7 +1,8 @@
 /**
  * Just enough of the DOM for the viewer's and the plugins' parts to build and update
  * their elements in Node: elements with children, attributes, data attributes, text,
- * classes, form state, listeners and scroll requests, and a stand-in for local storage.
+ * classes, inline style, form state, listeners and scroll requests, and a stand-in for
+ * local storage.
  */
 
 // %% elements
@@ -24,7 +25,7 @@ export class FakeElement {
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
-    this.style = {};
+    this.style = new FakeStyle();
     this.classList = new FakeClassList();
     this.files = [];
     this.clicks = 0;
@@ -108,6 +109,26 @@ export class FakeElement {
    */
   get innerText() {
     return [this.textContent, ...this.children.map((child) => child.innerText)].join('');
+  }
+}
+
+/**
+ * Inline style: properties set directly, and custom properties through `setProperty`,
+ * both read back as plain fields.
+ */
+class FakeStyle {
+  setProperty(name, value) {
+    this[name] = String(value);
+  }
+
+  removeProperty(name) {
+    const value = this[name] ?? '';
+    delete this[name];
+    return value;
+  }
+
+  getPropertyValue(name) {
+    return this[name] ?? '';
   }
 }
 

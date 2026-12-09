@@ -68,20 +68,26 @@ def test_an_environment_without_prims_gets_annotations_named_after_their_bodies(
 ):
     world = environment_world(tmp_path)
     assert [
-        str(handle.name) for handle in world.get_semantic_annotations_by_type(Handle)
+        str(handle.name)
+        for handle in world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Handle
+        )
     ] == ["handle_cab1_drawer_top"]
     assert [
-        str(drawer.name) for drawer in world.get_semantic_annotations_by_type(Drawer)
+        str(drawer.name)
+        for drawer in world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Drawer
+        )
     ] == ["cabinet1_drawer_top"]
 
 
 def test_an_annotation_rooted_outside_the_environment_is_removed():
-    world = URDFParser.from_file(str(DRAWER_CABINET_URDF)).create_world()
+    world = URDFParser.from_file(file_path=str(DRAWER_CABINET_URDF)).create_world()
     environment = [
         body for body in world.bodies if body.name.name != "handle_cab1_drawer_top"
     ]
     kept = InferredAnnotations(world).add(environment)
-    assert world.get_semantic_annotations_by_type(Handle) == []
+    assert world.get_semantic_annotations_by_type(semantic_annotation_type=Handle) == []
     assert {str(annotation.name) for annotation in kept} >= {"cabinet1_drawer_top"}
 
 
@@ -97,7 +103,7 @@ def test_an_environment_drawn_without_collision_geometry_gets_its_annotations(
         ),
         encoding="utf-8",
     )
-    world = URDFParser.from_file(str(drawn_only)).create_world()
+    world = URDFParser.from_file(file_path=str(drawn_only)).create_world()
     kept = InferredAnnotations(world).add(world.bodies)
     assert {str(annotation.name) for annotation in kept} >= {
         "cabinet1_drawer_top",

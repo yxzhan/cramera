@@ -5,6 +5,7 @@ in the browser without the machine it was written on.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
@@ -14,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
-from typing_extensions import Dict, List, Optional, Pattern, Set
+from typing_extensions import Callable, Dict, List, Optional, Pattern, Set, Tuple
 
 from cramera_bridge.exceptions import PathOutsideBundle
 from cramera_protocol.bundle.files import BundleFile
@@ -88,6 +89,12 @@ DIGEST_LENGTH = 8
 How many hexadecimal digits of a source directory's digest name its bundle folder.
 """
 
+DECLARATION_CACHE_SIZE = 4096
+"""
+How many mesh files' material library declarations are remembered, so a large mesh is
+read for them once per version of its file rather than at every use in every bundle.
+"""
+
 # %% material libraries
 
 
@@ -111,12 +118,28 @@ class MaterialLibrary:
     def declared_by(cls, mesh_file: Path) -> List[str]:
         """
         :param mesh_file: An OBJ mesh file.
-        :return: The material libraries it names, relative to its directory.
+        :return: The material libraries it names, relative to its directory; the file
+            is read once per version.
         """
         if MeshFormat.of_path(str(mesh_file)) is not MeshFormat.OBJ:
             return []
+        status = mesh_file.stat()
+        return list(cls.declarations(mesh_file, status.st_mtime_ns, status.st_size))
+
+    @staticmethod
+    @functools.lru_cache(maxsize=DECLARATION_CACHE_SIZE)
+    def declarations(mesh_file: Path, modified: int, size: int) -> Tuple[str, ...]:
+        """
+        :param mesh_file: An OBJ mesh file.
+        :param modified: When the file was last modified, in nanoseconds.
+        :param size: The file's size; with the time it was modified, a changed file
+            is read again.
+        :return: The material libraries it names, relative to its directory.
+        """
         text = mesh_file.read_bytes().decode("utf-8", "replace")
-        return [match.strip() for match in cls.DECLARATION.findall(text)]
+        return tuple(
+            match.strip() for match in MaterialLibrary.DECLARATION.findall(text)
+        )
 
     @classmethod
     def textures_of(cls, library_file: Path) -> List[str]:
@@ -138,6 +161,47 @@ class MaterialLibrary:
             if candidate.is_file():
                 return candidate
         return None
+
+
+# %% file work
+
+
+@dataclass
+class FileWork:
+    """
+    The file work of a bundle writer, done at once or set aside: a writer that reads a
+    world under its lock sets aside what reads no world, such as copying meshes,
+    encoding surfaces and writing documents, and does it once the lock is released.
+    """
+
+    deferred: bool = False
+    """
+    Whether work is set aside until :meth:`finish` rather than done at once.
+    """
+
+    tasks: List[Callable[[], None]] = field(default_factory=list)
+    """
+    The work set aside, in the order it was handed over.
+    """
+
+    def do(self, task: Callable[[], None]) -> None:
+        """
+        :param task: Work that reads no world; done at once unless work is set aside.
+        """
+        if self.deferred:
+            self.tasks.append(task)
+        else:
+            task()
+
+    def finish(self) -> None:
+        """
+        Do the work set aside, in the order it was handed over; work handed over from
+        then on, such as the files a copied mesh references, is done at once.
+        """
+        self.deferred = False
+        tasks, self.tasks = self.tasks, []
+        for task in tasks:
+            task()
 
 
 # %% copying
@@ -169,7 +233,13 @@ class BundledAssets:
 
     missing: List[str] = field(default_factory=list)
     """
-    The references that resolved to no file, in the order they were met.
+    The references that resolved to no file, in the order they were met; the files a
+    mesh references are met when the mesh is copied.
+    """
+
+    work: FileWork = field(default_factory=FileWork)
+    """
+    Copies the files, at once unless the writer sets its file work aside.
     """
 
     def require_inside(self, destination: Path) -> None:
@@ -201,15 +271,16 @@ class BundledAssets:
 
     def copy_mesh(self, source: Optional[Path], destination: Path) -> bool:
         """
-        Copy a mesh and every file it references.
+        Copy a mesh and every file it references; the mesh is read for the files it
+        references when it is copied.
 
         :param source: The mesh file, or None for a reference that resolved to nothing.
         :param destination: Where the mesh goes inside the bundle.
-        :return: Whether the mesh is in the bundle afterwards.
+        :return: Whether the mesh is in the bundle once the file work is done.
         """
         if not self.copy(source, destination):
             return False
-        self.copy_side_assets(source, destination)
+        self.work.do(lambda: self.copy_side_assets(source, destination))
         return True
 
     def copy(self, source: Optional[Path], destination: Path) -> bool:
@@ -218,7 +289,7 @@ class BundledAssets:
 
         :param source: The file, or None for a reference that resolved to nothing.
         :param destination: Where it goes inside the bundle.
-        :return: Whether the file is in the bundle afterwards.
+        :return: Whether the file is in the bundle once the file work is done.
         :raises PathOutsideBundle: When the destination leaves the bundle.
         """
         self.require_inside(destination)
@@ -227,10 +298,18 @@ class BundledAssets:
             return False
         if self.copied.get(source) == destination:
             return True
+        self.copied.setdefault(source, destination)
+        self.work.do(lambda: self.write_copy(source, destination))
+        return True
+
+    @staticmethod
+    def write_copy(source: Path, destination: Path) -> None:
+        """
+        :param source: An existing file.
+        :param destination: Where its copy goes, inside the bundle.
+        """
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-        self.copied.setdefault(source, destination)
-        return True
 
     def copy_side_assets(self, source_mesh: Path, bundled_mesh: Path) -> None:
         """
@@ -316,7 +395,7 @@ class MeshReference:
             file is not installed.
         """
         try:
-            resolved = Path(PackageUriResolver().resolve(self.uri))
+            resolved = Path(PackageUriResolver().resolve(uri=self.uri))
         except ParsingError:
             return None
         return resolved if resolved.is_file() else None

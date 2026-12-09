@@ -18,7 +18,9 @@ from cramera_bridge.exceptions import (
 from cramera_bridge.live.publisher import LivePublisher
 from cramera_bridge.live.teleoperation import (
     MAXIMUM_STEP_METRES,
+    SOLVED_TOLERANCE,
     TICKS_PER_SECOND,
+    ArmChain,
     ServoedArm,
 )
 from cramera_bridge.robots import RobotRoster
@@ -106,10 +108,107 @@ def test_an_unreachable_step_leaves_the_arm(fresh_robot):
     assert arm.tool_pose() == start
 
 
+# %% joint limits
+
+ELBOW = "l_elbow_flex_joint"
+"""
+The PR2's left elbow, which starts stretched out to its limit.
+"""
+
+SIDEWAYS_STEP = (0.0, MAXIMUM_STEP_METRES, 0.0)
+"""
+A step of the left hand to the left, which the stretched-out arm takes by bending its
+elbow past that limit when nothing holds it.
+"""
+
+DOWNWARD_STEP = (0.0, 0.0, -MAXIMUM_STEP_METRES)
+"""
+A step of the left hand down, which the arm takes by bending its elbow further.
+"""
+
+BEYOND_LIMIT = 0.1
+"""
+How far the elbow is set beyond its limit, in radians.
+"""
+
+
+def left_arm_chain(fresh_robot: RobotWorld) -> ArmChain:
+    """
+    :return: The joints of the PR2's left arm.
+    """
+    return ArmChain(fresh_robot.world, fresh_robot.robot.get_left_arm_if_specified())
+
+
+def elbow_of(chain: ArmChain) -> int:
+    """
+    :return: Where the elbow is among the chain's degrees of freedom.
+    """
+    return next(
+        index
+        for index, degree_of_freedom in enumerate(chain.degrees_of_freedom)
+        if degree_of_freedom.name.name == ELBOW
+    )
+
+
+def stepped(chain: ArmChain, step) -> numpy.ndarray:
+    """
+    :return: The tool frame's pose in the arm's root frame, moved by a step.
+    """
+    target = chain.pose(chain.positions())
+    target[:3, 3] += step
+    return target
+
+
+def solved(chain: ArmChain, target: numpy.ndarray) -> numpy.ndarray:
+    """
+    :return: The chain's positions reaching the target, which the solve must reach.
+    """
+    solution = chain.solve(target)
+    assert solution is not None
+    positions = numpy.array(list(solution.values()))
+    reached = chain.pose(positions)[:3, 3]
+    assert numpy.linalg.norm(reached - target[:3, 3]) < SOLVED_TOLERANCE
+    return positions
+
+
+def test_a_step_pushing_a_joint_past_its_limit_stops_it_at_the_limit(
+    fresh_robot, monkeypatch
+):
+    chain = left_arm_chain(fresh_robot)
+    elbow = elbow_of(chain)
+    lower, upper = chain.limits()
+    assert chain.positions()[elbow] == upper[elbow]
+    target = stepped(chain, SIDEWAYS_STEP)
+    unlimited = left_arm_chain(fresh_robot)
+    unbounded = numpy.full(len(lower), numpy.inf)
+    monkeypatch.setattr(unlimited, "limits", lambda: (-unbounded, unbounded))
+    assert solved(unlimited, target)[elbow] > upper[elbow]
+    positions = solved(chain, target)
+    assert numpy.all(lower <= positions) and numpy.all(positions <= upper)
+    assert positions[elbow] == pytest.approx(upper[elbow])
+
+
+def test_a_joint_beyond_its_limit_only_moves_back(fresh_robot):
+    chain = left_arm_chain(fresh_robot)
+    elbow = elbow_of(chain)
+    lower, upper = chain.limits()
+    beyond = upper[elbow] + BEYOND_LIMIT
+    fresh_robot.world.state[chain.degrees_of_freedom[elbow].id].position = beyond
+    fresh_robot.world.notify_state_change()
+    pushed = solved(chain, stepped(chain, SIDEWAYS_STEP))
+    moved_back = solved(chain, stepped(chain, DOWNWARD_STEP))
+    for positions in (pushed, moved_back):
+        others = numpy.arange(len(positions)) != elbow
+        assert numpy.all(lower[others] <= positions[others])
+        assert numpy.all(positions[others] <= upper[others])
+    assert pushed[elbow] == pytest.approx(beyond)
+    assert lower[elbow] <= moved_back[elbow] < beyond - SOLVED_TOLERANCE
+
+
 def test_the_gripper_opens_between_its_joint_states(fresh_robot):
     arm = ServoedArm(fresh_robot.world, fresh_robot.robot.get_left_arm_if_specified())
     end_effector = arm.arm.end_effector
-    opened = end_effector.get_joint_state_by_type(GripperState.OPEN)
+    opened = end_effector.get_joint_state_by_type(state_type=GripperState.OPEN)
     assert arm.open_gripper(1.0) is True
     assert [connection.position for connection in opened.connections] == pytest.approx(
         opened.target_values
@@ -199,21 +298,19 @@ def test_the_driver_waits_while_another_thread_holds_the_world(
             arm=left_arm_name(fresh_robot), position=Vector3(-1.0, 0.0, 0.0)
         )
     )
-    holding, released = threading.Event(), threading.Event()
+    held: list = []
 
     def hold_world() -> None:
+        # the publisher's lock holds the world's own, so only this thread reads it
         with robot_publisher.world_lock:
-            holding.set()
-            released.wait()
+            held.append(left_arm_positions(fresh_robot))
+            wait_ticks()
+            held.append(left_arm_positions(fresh_robot))
 
     holder = threading.Thread(target=hold_world)
     holder.start()
-    holding.wait()
-    held_before = left_arm_positions(fresh_robot)
-    wait_ticks()
-    held_after = left_arm_positions(fresh_robot)
-    released.set()
     holder.join()
+    held_before, held_after = held
     wait_ticks()
     released_after = left_arm_positions(fresh_robot)
     robot_publisher.stop_teleoperation()

@@ -17,7 +17,7 @@ from cramera.locations import DataLocations
 from cramera_bridge.coraplex_backend import CoraplexBackendRegistration
 from cramera_bridge.database.native_plans import NativePlans
 from cramera_bridge.demo_script import DemoScript
-from cramera_bridge.exceptions import DemoStartedNoWorld, SceneNameTaken
+from cramera_bridge.exceptions import DemoStartedNoWorld
 from cramera_bridge.live.plan import PerformedPlan
 from cramera_bridge.live.recording_storage import RecordingStorage
 from cramera_bridge.visualization import LiveVisualization
@@ -132,13 +132,7 @@ class DemoOnboarding:
         """
         storage = RecordingStorage(self.locations)
         name = SceneName(self.name).text
-        destination = storage.destination(self.destination)
-        if any(
-            (directory / name).exists()
-            and not (self.adds_a_run and directory == destination)
-            for directory in storage.directories()
-        ):
-            raise SceneNameTaken(name)
+        storage.require_name_free(name, self.destination, self.adds_a_run)
         with ExitStack() as running:
             running.callback(self.stop_watching)
             registration = CoraplexBackendRegistration(factory=self.visualization)

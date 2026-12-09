@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { FakeDocument } from 'cramera-testing/fake-document.mjs';
+import { BUSY_CLASS, PROGRESS_PROPERTY } from 'cramera-viewer/core/busy.js';
 import { ViewerApi } from 'cramera-viewer/core/viewer-api.js';
 import { DemoRoute, LaboratoryDemo, LaboratoryRoute, LiveInfoKey, LiveRoute, LiveStateKey, TaskRunKey, TaskRunState } from 'cramera-viewer/protocol.js';
 import { demoRoute } from '../../src/cramera_laboratory/web/laboratory-client.js';
@@ -53,12 +54,22 @@ function environment({ previewAvailable = true, transfer = TaskRunState.UNAVAILA
     name, description: {}, frames: { framesPerSecond: 30, frameCount: name.startsWith('recorded') ? 91 : 1, segmentAt: () => -1 },
     missingFiles: () => [], dispose() {}, showFrame(frame) { frames.push(frame); }, showState(snapshot) { states.push(snapshot); },
   });
+  const progressed = [];
+  const statusLine = () => root.findAll((element) => element.className === 'viewer-status status-line')[0];
   const page = new LaboratoryPage(root, {
     api, location, history, fetch, timer: new FakeTimer(), timers,
     createView: () => view,
-    createLoader: () => ({ async load(name) { scenes.push(name); return loaded(name); } }),
+    createLoader: () => ({
+      async load(name, _view, _lighting, _signal, onProgress) {
+        onProgress(3, 4);
+        const line = statusLine();
+        progressed.push({ text: line.textContent, busy: line.classList.contains(BUSY_CLASS), share: line.style.getPropertyValue(PROGRESS_PROPERTY) });
+        scenes.push(name);
+        return loaded(name);
+      },
+    }),
   });
-  return { page, root, document, requested, scenes, states, frames, intervals, location, view };
+  return { page, root, document, requested, scenes, states, frames, intervals, location, view, progressed, statusLine };
 }
 
 test('the page resolves its API under a deployment prefix', () => {
@@ -74,6 +85,16 @@ test('entering the dedicated page prepares and displays the PR2 with the small l
   assert.equal(root.findAll((element) => element.tagName === 'IFRAME').length, 0);
   assert.equal(root.findAll((element) => element.getAttribute('role') === 'tablist').length, 0);
   assert.ok(root.innerText.includes(Text.PHYSICS_SETUP));
+  page.dispose();
+});
+
+test('the page shows the waiting sign and how many files arrived until the lab is shown', async () => {
+  const { page, progressed, statusLine } = environment();
+  assert.equal(statusLine().textContent, 'Loading physical lab…');
+  assert.equal(statusLine().classList.contains(BUSY_CLASS), true);
+  await page.start();
+  assert.deepEqual(progressed, [{ text: `Loading ${PREVIEW}: 3 of 4 files`, busy: true, share: '0.750' }]);
+  assert.equal(statusLine().classList.contains(BUSY_CLASS), false);
   page.dispose();
 });
 

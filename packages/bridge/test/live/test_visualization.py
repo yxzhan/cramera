@@ -16,7 +16,9 @@ import pytest
 
 from cramera_bridge.command_line import DEMO_ARGUMENTS_SEPARATOR, LiveCommand, live
 from cramera_bridge.documents import DocumentFile
+from cramera_bridge.live.collision_checks import CollisionCheckBoard
 from cramera_bridge.live.plan import PlanNodeStatus
+from cramera_bridge.live.publisher import LivePublisher
 from cramera_bridge.visualization import (
     LiveVisualization,
     PublishedModelChange,
@@ -28,8 +30,10 @@ from cramera_protocol.bundle.scene import SceneDescription
 from cramera_protocol.live import LiveInfo, LiveRoute
 from cramera_protocol.live_messages import LivePlan
 from cramera_bridge.questions.workspace_classes import WorkspaceClassIndex
-from cramph.data_types import LifeCycleValues
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from cramph.data_types import LifeCycleValue
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 
 from .conftest import LIVE_DATASET
 
@@ -61,6 +65,17 @@ def visualization(kitchen, locations, port: int = 0) -> LiveVisualization:
     )
 
 
+def collision_boards(kitchen):
+    """
+    :return: The publishers' collision check boards the kitchen world reports to.
+    """
+    return [
+        consumer
+        for consumer in kitchen.world.collision_manager.collision_consumers
+        if isinstance(consumer, CollisionCheckBoard)
+    ]
+
+
 def state_callbacks(kitchen):
     """
     :return: The publisher callbacks registered on the kitchen world.
@@ -77,13 +92,15 @@ def test_a_started_visualization_serves_and_records(kitchen, locations, small_pl
     with urllib.request.urlopen(started.url() + LiveRoute.INFO) as answer:
         info = LiveInfo.from_json(json.loads(answer.read()))
     progress = started.progress()
-    small_plan.set(small_plan.root, LifeCycleValues.RUNNING)
-    progress.after_compile(small_plan.executor)
+    small_plan.set(small_plan.root, LifeCycleValue.RUNNING)
+    progress.after_compile(executor=small_plan.executor)
     for step in range(3):
-        kitchen.milk_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-            1.0 + step, 0.0, 0.9, reference_frame=kitchen.root
+        kitchen.milk_connection.origin = (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=1.0 + step, y=0.0, z=0.9, reference_frame=kitchen.root
+            )
         )
-        progress.after_tick(small_plan.executor)
+        progress.after_tick(executor=small_plan.executor)
     with urllib.request.urlopen(started.url() + LiveRoute.PLAN) as answer:
         plan = LivePlan.from_json(json.loads(answer.read()))
     started.stop()
@@ -94,14 +111,17 @@ def test_a_started_visualization_serves_and_records(kitchen, locations, small_pl
     assert plan.nodes[0].status == PlanNodeStatus.RUNNING
     assert scene.name == ReservedSceneName.RECORDING
     assert state_callbacks(kitchen) == []
+    assert collision_boards(kitchen) == []
     assert started.publisher is None
 
 
 def test_a_model_change_reaches_the_publisher(kitchen, locations):
     started = visualization(kitchen, locations).start()
     with kitchen.world.modify_world():
-        kitchen.world.remove_connection(kitchen.frame.parent_connection)
-        kitchen.world.remove_kinematic_structure_entity(kitchen.frame)
+        kitchen.world.remove_connection(connection=kitchen.frame.parent_connection)
+        kitchen.world.remove_kinematic_structure_entity(
+            kinematic_structure_entity=kitchen.frame
+        )
     keys = [entry.key for entry in started.publisher.object_catalog().objects]
     started.stop()
     assert str(kitchen.frame.id) not in keys
@@ -119,6 +139,18 @@ def test_a_failed_start_releases_what_it_acquired(kitchen, locations):
         for callback in kitchen.world.get_world_model_manager().model_change_callbacks
         if isinstance(callback, PublishedModelChange)
     ]
+
+
+def test_an_attach_that_fails_leaves_no_collision_board(
+    kitchen, locations, monkeypatch
+):
+    def fail(publisher):
+        raise RuntimeError("the model cannot be read")
+
+    monkeypatch.setattr(LivePublisher, "observe_model_change", fail)
+    with pytest.raises(RuntimeError):
+        visualization(kitchen, locations).start()
+    assert collision_boards(kitchen) == []
 
 
 # %% command

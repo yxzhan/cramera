@@ -13,6 +13,7 @@ from typing_extensions import Callable, Dict, List, Optional
 from cramera_bridge.exceptions import InvalidFrameRange, NoRecording
 from cramera_protocol.geometry import Pose
 from cramera_protocol.live_messages import (
+    CollisionChecks,
     LiveState,
     LiveStatechart,
     RecordingState,
@@ -127,6 +128,11 @@ class RecordedFrame:
     actions.
     """
 
+    collision_checks: Optional[CollisionChecks] = None
+    """
+    The newest collision checks, or None before collisions were first checked.
+    """
+
     @classmethod
     def of_state(
         cls,
@@ -134,12 +140,14 @@ class RecordedFrame:
         time: float,
         action: Optional[RunningAction],
         statechart: Optional[LiveStatechart],
+        collision_checks: Optional[CollisionChecks] = None,
     ) -> RecordedFrame:
         """
         :param state: A state snapshot.
         :param time: When it was taken.
         :param action: The action being performed.
         :param statechart: The statechart being ticked.
+        :param collision_checks: The newest collision checks.
         :return: The frame, with copies of the snapshot's mappings.
         """
         return cls(
@@ -151,6 +159,7 @@ class RecordedFrame:
             step=None if action is None else action.label,
             statechart=statechart,
             action_node=None if action is None else action.identifier,
+            collision_checks=collision_checks,
         )
 
 
@@ -202,6 +211,7 @@ class Recording:
         state: LiveState,
         action: Optional[RunningAction],
         statechart: Optional[LiveStatechart],
+        collision_checks: Optional[CollisionChecks] = None,
     ) -> None:
         """
         Record one moment, or nothing while not recording.
@@ -209,8 +219,12 @@ class Recording:
         :param state: The state snapshot.
         :param action: The action being performed.
         :param statechart: The statechart being ticked.
+        :param collision_checks: The newest collision checks, or None before collisions
+            were first checked.
         """
-        frame = RecordedFrame.of_state(state, self.clock(), action, statechart)
+        frame = RecordedFrame.of_state(
+            state, self.clock(), action, statechart, collision_checks
+        )
         with self.lock:
             if self.state is RecordingState.RECORDING:
                 self.frames.append(frame)

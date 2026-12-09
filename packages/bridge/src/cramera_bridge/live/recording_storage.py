@@ -25,17 +25,20 @@ from cramera_bridge.exceptions import (
 )
 from cramera_bridge.export.scene_index import SceneIndexFile
 from cramera_bridge.live.bundles import BundleDirectory
+from cramera_bridge.live.recorded_collision_checks import CollisionCheckClipping
 from cramera_bridge.live.recording import FrameRange
 from cramera_bridge.live.segments import (
     DetectedEventClipping,
     PlanNodeClipping,
     SegmentClipping,
 )
+from cramera_protocol.bundle.collision_checks import RecordedCollisionChecks
 from cramera_protocol.bundle.files import BundleFile
 from cramera_protocol.bundle.index import ReservedSceneName, SceneIndexEntry, SceneName
 from cramera_protocol.bundle.scene import SceneDescription
 from cramera_protocol.bundle.statecharts import Statecharts
 from cramera_protocol.bundle.trajectory import Trajectory
+from cramera_protocol.timestamps import utc_stamp
 from cramera_protocol.live_messages import (
     RecordingSaveRequest,
     RecordingState,
@@ -56,12 +59,23 @@ class RecordingStorage:
     Where cramera keeps its scenes.
     """
 
+    recording_scenes: Optional[Path] = None
+    """
+    The scenes directory the ``__recording__`` bundle is written into, or None for the
+    local one.
+    """
+
     @property
     def bundle(self) -> Path:
         """
         The ``__recording__`` bundle directory.
         """
-        return self.locations.local_scenes / ReservedSceneName.RECORDING
+        scenes = (
+            self.locations.local_scenes
+            if self.recording_scenes is None
+            else self.recording_scenes
+        )
+        return scenes / ReservedSceneName.RECORDING
 
     def discard(self) -> None:
         """
@@ -91,6 +105,26 @@ class RecordingStorage:
         shared = self.locations.shared_scenes
         return [self.locations.local_scenes] + ([] if shared is None else [shared])
 
+    def require_name_free(
+        self, name: str, destination: SceneDestination, adds_a_run: bool
+    ) -> None:
+        """
+        :param name: A valid bundle name.
+        :param destination: Where the bundle is to be saved.
+        :param adds_a_run: Whether the run joins the runs of a bundle the destination
+            holds under the name.
+        :raises SharedScenesUnavailable: For an unconfigured shared directory.
+        :raises SceneNameTaken: When a scenes directory holds the name already, other
+            than the destination for a run that adds a run.
+        """
+        target_directory = self.destination(destination)
+        if any(
+            (directory / name).exists()
+            and not (adds_a_run and directory == target_directory)
+            for directory in self.directories()
+        ):
+            raise SceneNameTaken(name)
+
     def save(self, request: RecordingSaveRequest) -> StoredRun:
         """
         Save the bundle under a name, trimmed to the requested frames, and keep the run
@@ -117,12 +151,7 @@ class RecordingStorage:
         )
         if trajectory is None:
             raise NoRecording(RecordingState.FINALIZED)
-        if any(
-            (directory / name).exists()
-            and not (request.adds_a_run and directory == target_directory)
-            for directory in self.directories()
-        ):
-            raise SceneNameTaken(name)
+        self.require_name_free(name, request.destination, request.adds_a_run)
         frame_range = FrameRange(
             first=0 if request.first_frame is None else request.first_frame,
             last=(
@@ -132,17 +161,18 @@ class RecordingStorage:
             ),
         )
         frame_range.require_within(trajectory.frame_count())
+        recorded_at = datetime.now(timezone.utc)
         bundle = BundleDirectory(target_directory / name)
         staging = bundle.staging()
         shutil.copytree(self.bundle, staging, dirs_exist_ok=True)
-        scene = SavedBundle(staging, frame_range).rewrite(name, request)
+        scene = SavedBundle(staging, frame_range).rewrite(name, request, recorded_at)
         earlier_runs = PlanDatabase(bundle.path)
         database = (
             earlier_runs.copy_into(staging)
             if earlier_runs.path.exists()
             else PlanDatabase(staging)
         )
-        run = database.add_run(datetime.now(timezone.utc))
+        run = database.add_run(recorded_at)
         bundle.publish(staging)
         SceneIndexFile(
             target_directory,
@@ -151,15 +181,7 @@ class RecordingStorage:
                 if request.destination is SceneDestination.LOCAL
                 else SceneSource.SHARED
             ),
-        ).register(
-            SceneIndexEntry(
-                name=name,
-                robot=scene.robot_name
-                or ("" if scene.robot is None else scene.robot.name),
-                environment=scene.environment_name,
-                task=scene.task,
-            )
-        )
+        ).register(SceneIndexEntry.of_scene(name, scene))
         self.discard()
         return StoredRun(PlanDatabase(bundle.path), run)
 
@@ -180,13 +202,16 @@ class SavedBundle:
     The frames kept.
     """
 
-    def rewrite(self, name: str, request: RecordingSaveRequest) -> SceneDescription:
+    def rewrite(
+        self, name: str, request: RecordingSaveRequest, recorded_at: datetime
+    ) -> SceneDescription:
         """
-        Trim the copy's trajectory, statecharts, segments, plan steps and detected
-        events to the kept frames, and name it.
+        Trim the copy's trajectory, statecharts, collision checks, segments, plan steps
+        and detected events to the kept frames, and name it.
 
         :param name: The saved name.
         :param request: The save request with the labels a person gave.
+        :param recorded_at: When the run is saved.
         :return: The rewritten scene description.
         """
         kept = slice(self.frame_range.first, self.frame_range.last + 1)
@@ -206,6 +231,17 @@ class SavedBundle:
         if statecharts is not None:
             statecharts.frames = statecharts.frames[kept]
             statecharts_file.write(statecharts)
+        collision_checks_file = DocumentFile(
+            self.directory / BundleFile.COLLISION_CHECKS
+        )
+        collision_checks = collision_checks_file.read_if_present(
+            RecordedCollisionChecks
+        )
+        if collision_checks is not None:
+            collision_checks_file.write(
+                CollisionCheckClipping(self.frame_range).clip(collision_checks),
+                indent=None,
+            )
         scene_file = DocumentFile(self.directory / BundleFile.SCENE)
         scene = scene_file.read(SceneDescription)
         first_poses = trajectory.objects[0] if trajectory.objects else {}
@@ -224,6 +260,8 @@ class SavedBundle:
             robot_name=self.label(request.robot, scene.robot_name),
             environment_name=self.label(request.environment, scene.environment_name),
             task=self.label(request.task, scene.task),
+            robot_task=request.robot_task or scene.robot_task,
+            recorded_at=utc_stamp(recorded_at),
             world_bound=None,
             bundle_signature=None,
         )

@@ -118,6 +118,15 @@ class TexturedSurface:
             source=Path(shape.texture.file_path),
         )
 
+    @staticmethod
+    def may_carry(shape: Shape) -> bool:
+        """
+        :param shape: A shape.
+        :return: Whether it may have a textured surface: a mesh, which :meth:`of` tells
+            by reading its file, or a primitive with a texture.
+        """
+        return isinstance(shape, Mesh) or shape.texture is not None
+
     @classmethod
     def has_applied_texture(cls, mesh: Mesh) -> bool:
         """

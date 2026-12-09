@@ -79,7 +79,9 @@ class NumericPose:
         :param entity: A body or region of the world.
         :return: Its pose relative to the world's root.
         """
-        return cls.of_matrix(world.compute_forward_kinematics_np(world.root, entity))
+        return cls.of_matrix(
+            world.compute_forward_kinematics_np(root=world.root, tip=entity)
+        )
 
     def published(self, precision: int = POSE_PRECISION) -> Pose:
         """

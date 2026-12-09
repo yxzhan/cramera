@@ -6,14 +6,19 @@ and every motion tick; each component takes its snapshot then, the world's state
 once it is settled (see :mod:`cramera_bridge.live.snapshot_pacing`). HTTP threads only
 read those snapshots, and queue the changes a person makes, which are written on the
 thread that owns the world.
+
+The publisher's lock is taken inside the world's own (see
+:mod:`cramera_bridge.live.world_lock`), and what the publisher says about itself never
+waits for either, so a world that is busy for long never makes the publisher look
+absent.
 """
 
 from __future__ import annotations
 
-import threading
+import functools
 import time
 from dataclasses import dataclass, field
-from importlib.metadata import distributions
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from typing_extensions import TYPE_CHECKING, Any, Callable, Iterable, List, Optional
@@ -33,6 +38,7 @@ from cramera_bridge.exceptions import (
 )
 from cramera_bridge.live.activity import SimulationActivity
 from cramera_bridge.live.bundles import LiveBundleWriter, WorldSignature
+from cramera_bridge.live.collision_checks import CollisionCheckBoard
 from cramera_bridge.live.constraints import (
     AttachedConstraint,
     ConstraintBoard,
@@ -54,9 +60,11 @@ from cramera_bridge.live.snapshot_pacing import FRAME_INTERVAL, SnapshotPacing
 from cramera_bridge.live.statechart import StatechartPublisher
 from cramera_bridge.live.teleoperation import TeleoperationDriver
 from cramera_bridge.live.transforms import TransformTracker
+from cramera_bridge.live.world_lock import WorldFirstLock
 from cramera_bridge.live.world_model import WorldModelView
 from cramera_bridge.live.world_state import WorldStatePublisher
 from cramera_bridge.questions.live import (
+    BodyHighlightKeys,
     WorldHighlightKeys,
     WorldKnowledge,
     WorldQuestionDesk,
@@ -65,6 +73,7 @@ from cramera_bridge.robots import RobotParts, RobotRoster
 from cramera_protocol.live import Capability, LiveInfo
 from cramera_protocol.live_messages import (
     Acknowledgement,
+    CollisionChecks,
     ConstraintRequest,
     DetectedEvents,
     JointRequest,
@@ -88,7 +97,9 @@ from cramera_protocol.live_messages import (
     TeleoperationRequest,
     TransformGraph,
 )
+from cramera_protocol.bundle.index import ReservedSceneName
 from cramera_protocol.resolutions import SceneHighlight
+from cramera_protocol.robot_task import RobotTask
 from cramera_protocol.questions import (
     Members,
     PresetCatalog,
@@ -102,7 +113,7 @@ from cramera_protocol.questions import (
 from cramera_bridge.questions.desk import QuestionDesk
 from cramera_bridge.questions.workspace_classes import WorkspaceClassIndex
 from coraplex.plans.context_extensions import RobotAccess
-from cramph.data_types import LifeCycleValues
+from cramph.data_types import LifeCycleValue
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
@@ -130,6 +141,30 @@ and its statuses change far less often.
 """
 
 # %% publisher
+
+
+@dataclass(frozen=True)
+class ModelSummary:
+    """
+    What the publisher's information says about the attached world's model, read again
+    whenever the model or the selected robot changes and whenever the information is
+    asked for while the world is free, so it is answered without waiting for the world.
+    """
+
+    signature: Optional[str] = None
+    """
+    The signature of the model with the selected robot, or None without a world.
+    """
+
+    several_robots: bool = False
+    """
+    Whether the world holds more than one robot to choose from.
+    """
+
+    teleoperable: bool = False
+    """
+    Whether the selected robot has arms a person can move.
+    """
 
 
 @dataclass
@@ -168,6 +203,12 @@ class LivePublisher:
     The shortest time between two state snapshots, in seconds.
     """
 
+    robot_task: Optional[RobotTask] = None
+    """
+    The robot task the run performs, as the viewer's page address names it, or None when
+    the run does not say.
+    """
+
     world: Optional[World] = field(default=None, init=False)
     """
     The attached world.
@@ -183,10 +224,15 @@ class LivePublisher:
     The robot the live controls act on.
     """
 
-    world_lock: threading.RLock = field(default_factory=threading.RLock, init=False)
+    world_lock: WorldFirstLock = field(default_factory=WorldFirstLock, init=False)
     """
-    Held while the world is read or written by the publisher; taken before any lock of a
-    component.
+    Held while the world is read or written by the publisher; takes the world's own lock
+    first, and is taken before any lock of a component.
+    """
+
+    summary: ModelSummary = field(default_factory=ModelSummary, init=False)
+    """
+    What the information says about the current model.
     """
 
     activity: SimulationActivity = field(default_factory=SimulationActivity, init=False)
@@ -248,6 +294,13 @@ class LivePublisher:
     The debug markers.
     """
 
+    collision_checks: CollisionCheckBoard = field(
+        default_factory=CollisionCheckBoard, init=False
+    )
+    """
+    The newest collision checks of the attached world.
+    """
+
     edits: WorldEdits = field(default_factory=WorldEdits, init=False)
     """
     The changes a person made that wait to be written.
@@ -292,17 +345,19 @@ class LivePublisher:
         self.bundle_writer = LiveBundleWriter(self.locations.local_scenes)
         self.pacing = SnapshotPacing(clock=self.clock, interval=self.snapshot_interval)
         self.markers.change_listener = self.observe_state_change
+        self.collision_checks.change_listener = self.observe_state_change
 
     # %% simulation thread
 
     def attach(self, world: World) -> None:
         """
-        Start publishing a world and recording its run, deleting an unsaved bundle an
-        earlier recording left, so that no save takes it for this run.
+        Start publishing a world, its collision checks included, and recording its run,
+        deleting an unsaved bundle an earlier recording left, so that no save takes it
+        for this run.
 
         :param world: The world.
         """
-        with self.world_lock:
+        with self.world_lock.attaching(world):
             RecordingStorage(self.locations).discard()
             self.world = world
             self.model = None
@@ -311,6 +366,7 @@ class LivePublisher:
                 world, self.current_objects, self.class_index
             ).desk()
             self.recording.start()
+            self.collision_checks.watch(world)
             self.observe_model_change()
 
     def current_objects(self) -> List[Body]:
@@ -336,12 +392,30 @@ class LivePublisher:
                 )
             self.objects.refresh(self.model)
             self.desk.presets = WorldKnowledge(world, self.current_objects).presets()
+            self.summarize()
             self.take_snapshot()
+
+    def summarize(self) -> None:
+        """
+        Read again what the information says about the model; the caller holds the world
+        lock.
+        """
+        model, robot = self.model, self.selected_robot
+        if model is None:
+            self.summary = ModelSummary()
+            return
+        self.summary = ModelSummary(
+            signature=WorldSignature(model, robot).digest(),
+            several_robots=len(model.robots) > 1,
+            teleoperable=robot is not None
+            and bool(RobotParts(model.world, robot).arms()),
+        )
 
     def observe_state_change(self) -> None:
         """
-        Note that the world's state or its debug markers changed, and take a snapshot
-        unless a plan performs, whose ticks take them, or the last one is too recent.
+        Note that the world's state, its debug markers or its collision checks changed,
+        and take a snapshot unless a plan performs, whose ticks take them, or the last
+        one is too recent.
         """
         with self.world_lock:
             if self.model is not None and self.pacing.state_changed():
@@ -357,14 +431,22 @@ class LivePublisher:
             self.pacing.taken()
             self.markers.refresh(self.model.world)
             markers_version, marker_poses = self.markers.placed(self.model.world)
+            collision_checks = self.collision_checks.refresh(
+                BodyHighlightKeys.of_objects(self.model.objects).key_of
+            )
             snapshot = self.state.refresh(
-                self.model, self.selected_robot, markers_version, marker_poses
+                self.model,
+                self.selected_robot,
+                markers_version,
+                marker_poses,
+                collision_checks.version,
             )
             self.transforms.observe(self.model.world, self.clock())
             self.recording.append(
                 snapshot,
                 self.plan.running(),
                 self.statechart.current() if self.motion_running else None,
+                collision_checks if collision_checks.version else None,
             )
 
     def begin_plan(self, executor: PlanExecutor) -> None:
@@ -376,7 +458,7 @@ class LivePublisher:
         """
         with self.world_lock:
             self.pacing.plan_started(executor)
-            access = executor.context.get_extension(RobotAccess)
+            access = executor.context.get_extension(extension_type=RobotAccess)
             if access is not None and self.model is not None:
                 if access.robot in self.model.robots:
                     self.select(access.robot)
@@ -415,11 +497,13 @@ class LivePublisher:
     def observe_tick(self, chart: Statechart, changed: bool) -> None:
         """
         Write the waiting changes, evaluate the constraints, publish the statechart and
-        take a state snapshot when one is due.
+        take a state snapshot when one is due or a node started or ended.
 
         :param chart: The statechart the executor ticks.
         :param changed: Whether a node started or ended in the tick, so the plan is
-            published again at once.
+            published again at once and the state is recorded however recent the last
+            snapshot is: an action that ends within a tick or two, as a navigation that
+            sets the odometry does, still runs in a recorded frame.
         """
         with self.world_lock:
             self.activity.tick()
@@ -429,7 +513,7 @@ class LivePublisher:
             self.constraints.tick(world)
             self.motion_running = any(
                 isinstance(node, MotionStatechartNode)
-                and node.life_cycle_state is LifeCycleValues.RUNNING
+                and node.life_cycle_state is LifeCycleValue.RUNNING
                 for node in chart.nodes
             )
             self.chart_title = self.plan.running_action() or ""
@@ -437,7 +521,7 @@ class LivePublisher:
             self.ticks += 1
             if changed or self.ticks % PLAN_REFRESH_TICKS == 0:
                 self.refresh_plan()
-            if self.pacing.is_due():
+            if changed or self.pacing.is_due():
                 self.take_snapshot()
 
     def refresh_plan(self) -> LivePlan:
@@ -482,13 +566,10 @@ class LivePublisher:
         ]
         if self.marker_source is not None:
             offered.append(Capability.MARKERS)
-        model = self.model
-        if model is not None and len(model.robots) > 1:
+        summary = self.summary
+        if summary.several_robots:
             offered.append(Capability.ROBOT_SELECTION)
-        if (
-            self.selected_robot is not None
-            and RobotParts(model.world, self.selected_robot).arms()
-        ):
+        if summary.teleoperable:
             offered.append(Capability.TELEOPERATION)
         if self.resolutions.is_published():
             offered.append(Capability.RESOLUTIONS)
@@ -500,23 +581,36 @@ class LivePublisher:
             offered.append(Capability.QUERY_STEPPING)
         if self.detections is not None:
             offered.append(Capability.DETECTED_EVENTS)
+        if self.collision_checks.is_watching():
+            offered.append(Capability.COLLISION_CHECKS)
         return offered
 
     def info(self) -> LiveInfo:
         """
-        :return: What the publisher says about itself.
+        :return: What the publisher says about itself, without waiting for the world, so
+            it answers while the world is busy or its bundle is written.
         """
-        with self.world_lock:
-            return LiveInfo(
-                publisher=f"{DISTRIBUTION} {PublisherVersion().text()}",
-                capabilities=self.capabilities(),
-                running=self.world is not None,
-                bundle_signature=(
-                    None
-                    if self.model is None
-                    else WorldSignature(self.model, self.selected_robot).digest()
-                ),
-            )
+        summary = self.current_summary()
+        return LiveInfo(
+            publisher=f"{DISTRIBUTION} {PublisherVersion().text()}",
+            capabilities=self.capabilities(),
+            running=self.world is not None,
+            bundle_signature=summary.signature,
+            robot_task=self.robot_task,
+        )
+
+    def current_summary(self) -> ModelSummary:
+        """
+        :return: What the information says about the model: read anew while the world
+            is free, as a body drawn anew in place announces no model change, and as
+            read last while another thread holds the world.
+        """
+        if self.world_lock.acquire(blocking=False):
+            try:
+                self.summarize()
+            finally:
+                self.world_lock.release()
+        return self.summary
 
     # %% snapshots
 
@@ -524,15 +618,19 @@ class LivePublisher:
         """
         :return: The newest state snapshot, after taking the one a change between plans
             is owed: the interval held it back, and while the world rests nothing else
-            takes it.
+            takes it. A world busy on another thread is not waited for; a later request
+            takes the owed snapshot then.
         """
-        with self.world_lock:
-            if (
-                self.model is not None
-                and not self.pacing.is_performing()
-                and self.pacing.is_due()
-            ):
-                self.take_snapshot()
+        if self.world_lock.acquire(blocking=False):
+            try:
+                if (
+                    self.model is not None
+                    and not self.pacing.is_performing()
+                    and self.pacing.is_due()
+                ):
+                    self.take_snapshot()
+            finally:
+                self.world_lock.release()
         return self.state.state()
 
     def current_plan(self) -> LivePlan:
@@ -584,6 +682,12 @@ class LivePublisher:
         """
         return self.markers.current()
 
+    def current_collision_checks(self) -> CollisionChecks:
+        """
+        :return: The newest collision checks of the world.
+        """
+        return self.collision_checks.current()
+
     def marker_topics(self) -> MarkerTopics:
         """
         :return: The marker topics read and on offer; none without ROS.
@@ -622,14 +726,20 @@ class LivePublisher:
     def live_scene(self) -> LiveScene:
         """
         :return: The bundle showing the world's current model, written when the model
-            changed; no bundle before a world is attached.
+            changed; no bundle before a world is attached. The bundle is drafted from
+            the world under the world lock and written after it is released, so the
+            world goes on while the meshes are copied.
         """
-        with self.world_lock:
-            if self.model is None:
-                return LiveScene()
-            return LiveScene(
-                scene=self.bundle_writer.live_scene(self.model, self.selected_robot)
-            )
+        signature = self.current_summary().signature
+        if signature is None:
+            return LiveScene()
+        if not self.bundle_writer.shows(signature):
+            with self.world_lock:
+                draft = self.bundle_writer.live_draft(
+                    self.require_model(), self.selected_robot
+                )
+            self.bundle_writer.write(draft)
+        return LiveScene(scene=ReservedSceneName.LIVE)
 
     # %% robots
 
@@ -674,6 +784,7 @@ class LivePublisher:
         self.stop_teleoperation()
         self.teleoperation = None
         self.selected_robot = robot
+        self.summarize()
         self.take_snapshot()
 
     # %% questions
@@ -861,7 +972,7 @@ class LivePublisher:
             raise EmptyRecording()
         with self.world_lock:
             events = [] if self.detections is None else self.detections.events()
-            scene = self.bundle_writer.recording(
+            draft = self.bundle_writer.recording_draft(
                 self.require_model(),
                 self.selected_robot,
                 frames,
@@ -869,6 +980,7 @@ class LivePublisher:
                 self.query_steps.recorded(),
                 EventPlacement([frame.time for frame in frames]).within(events),
             )
+        scene = self.bundle_writer.write(draft)
         self.recording.written(scene)
         return self.recording.status()
 
@@ -913,13 +1025,16 @@ class PublisherVersion:
     The version the publisher reports.
     """
 
-    def text(self) -> str:
+    @staticmethod
+    @functools.cache
+    def text() -> str:
         """
-        :return: The installed distribution's version, or the source tree's version
-            when the package runs uninstalled.
+        Looked up once, since the version cannot change while the process runs.
+
+        :return: The installed distribution's version, or the source tree's version when
+            the package runs uninstalled.
         """
-        installed = {
-            distribution.metadata["Name"]: distribution.version
-            for distribution in distributions()
-        }
-        return installed.get(DISTRIBUTION, SOURCE_VERSION)
+        try:
+            return version(DISTRIBUTION)
+        except PackageNotFoundError:
+            return SOURCE_VERSION

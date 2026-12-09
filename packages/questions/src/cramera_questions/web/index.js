@@ -56,10 +56,13 @@ export function register(context) {
     loading?.abort();
     loading = new AbortController();
     const signal = loading.signal;
+    panel.showLoading();
+    for (const graph of graphs) graph.showLoading();
     const source = await sources.forScene(scene.name, signal);
     if (signal.aborted) return;
     panel.showScene(scene.name, source);
     for (const graph of graphs) graph.showScene(scene.name, source.client);
   });
+  context.bus.subscribe(ViewerEvent.SCENE_FAILED, () => panel.showSceneFailed());
   return panel;
 }

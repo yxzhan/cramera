@@ -301,7 +301,10 @@ class ColorChannels:
         """
         return PublishedColor(
             Color.from_rgba(
-                self.message.r, self.message.g, self.message.b, self.message.a
+                red=self.message.r,
+                green=self.message.g,
+                blue=self.message.b,
+                opacity=self.message.a,
             )
         )
 
@@ -567,7 +570,7 @@ class MarkerFrames:
         ]
         if len(candidates) != 1:
             return None
-        return self.world.compute_forward_kinematics_np(root, candidates[0])
+        return self.world.compute_forward_kinematics_np(root=root, tip=candidates[0])
 
     def pose(self, entry: MarkerEntry) -> Optional[Pose]:
         """

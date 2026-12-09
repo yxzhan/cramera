@@ -14,11 +14,25 @@ from cramera.http.origin import OriginPolicy
 from cramera.http.server import RequestAnswerer
 from cramera.locations import DataLocations
 from cramera.scenes import SceneCatalog, SceneDirectory, SceneSource
+from cramera.screenshot import CACHE_HOME_VARIABLE
 
 DATASET = Path(__file__).parent / "dataset"
 """
 The directory holding the test scenes and plugin files.
 """
+
+
+@pytest.fixture(autouse=True)
+def cache_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """
+    :return: The cache directory of every test, so that no test uses or remembers the
+        drivers the user's runs left running.
+    """
+    cache = tmp_path_factory.mktemp("cache")
+    monkeypatch.setenv(CACHE_HOME_VARIABLE, str(cache))
+    return cache
 
 
 @pytest.fixture

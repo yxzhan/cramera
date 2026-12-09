@@ -70,12 +70,13 @@ export class LiveClient {
 
   /**
    * @param {number|null} revision The revision of the query steps shown, or null.
+   * @param {AbortSignal=} signal Cancels the request.
    * @returns {Promise<Object>} The query steps, or only their revision when the one
    *   named is the newest.
    */
-  readQuerySteps(revision) {
+  readQuerySteps(revision, signal) {
     const route = this.#api.url(LiveRoute.QUERY_STEPS);
-    return this.#api.json(revision === null ? route : `${route}?${LiveParameter.REVISION}=${revision}`);
+    return this.#api.json(revision === null ? route : `${route}?${LiveParameter.REVISION}=${revision}`, signal);
   }
 
   /**
