@@ -34,6 +34,16 @@ imports `coraplex.datastructures.dataclasses`, which CRAM removed on 7 Oct 2026.
 CRAM is pinned by `CRAM_REF` in the `Dockerfile` to the newest commit cramera's robot
 demos run with; move it forward once `cramera-bridge` follows CRAM's main.
 
+## Build it without opening it
+
+BinderHub's build API builds the image (and then starts a server) and streams its
+progress as server-sent events, each `data:` line a JSON object with `phase` and
+`message`. It ends at `phase` `ready`, or `failed`:
+
+```bash
+curl -sN https://binder.intel4coro.de/build/gh/AICOR-Solutions/cramera/binder
+```
+
 ## Run it with Docker
 
 ```bash
@@ -51,7 +61,7 @@ binder.intel4coro.de runs its servers, and of this machine only.
 
 | File | What it does |
 | --- | --- |
-| `Dockerfile` | The image; `CRAM_REF` and `SCENES_REF` choose other commits or branches. |
+| `Dockerfile` | The image; `CRAM_REF`, `SCENES_REF` and `MESHES_REF` choose other commits or branches. A code change rebuilds only its last layers. |
 | `ros_overlay.tsv`, `build_ros_overlay.sh` | The ROS packages of the robots and worlds, at the commits the CRAMERA phone server runs them with. |
 | `start_viewer.sh` | Starts the viewer on the port the server proxy gives it. |
 | `jupyter_server_proxy.json` | Registers the viewer with the server proxy and makes it the default page. |
