@@ -92,7 +92,14 @@ print('\n'.join(a for p in i.repository_packages() for a in ('-e', p.requirement
     && rm -rf /tmp/uv-cache /tmp/packages.args \
     && /opt/cramera/venv/bin/python -c "import cramera, cramera_protocol, cramera_questions.plugin, coraplex, krrood, cramera_bridge.questions.scenes; print('ok')"
 
+# the venv is on the system's Python, which has no ipykernel
+RUN uv pip install -q --no-cache --python /opt/cramera/venv/bin/python ipykernel \
+    && /opt/cramera/venv/bin/python -c "import ipykernel_launcher"
+
 COPY binder/jupyter_server_proxy.json /opt/conda/etc/jupyter/jupyter_server_config.json
 
 USER ${NB_USER}
 WORKDIR ${HOME}
+
+# cramera's data (scenes, recordings) on the shared volume
+RUN rm -rf "${HOME}/.cramera" && ln -s /shared/.cramera "${HOME}/.cramera"
