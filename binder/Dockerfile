@@ -100,6 +100,3 @@ COPY binder/jupyter_server_proxy.json /opt/conda/etc/jupyter/jupyter_server_conf
 
 USER ${NB_USER}
 WORKDIR ${HOME}
-
-# cramera's data (scenes, recordings) on the shared volume
-RUN rm -rf "${HOME}/.cramera" && ln -s /shared/.cramera "${HOME}/.cramera"
