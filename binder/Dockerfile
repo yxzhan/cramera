@@ -39,6 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-rclpy-message-converter \
         ros-${ROS_DISTRO}-py-trees-ros \
         ros-${ROS_DISTRO}-control-msgs \
+        ros-${ROS_DISTRO}-nav2-msgs \
         python3-colcon-common-extensions \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip install --no-cache-dir uv
