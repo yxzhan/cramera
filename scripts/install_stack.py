@@ -303,6 +303,11 @@ class StackInstallation:
                 str(member) for member in self.cram.installable_members(provided)
             ]
         arguments: List[str] = []
+        if self.cram is not None:
+            # the workspace's [tool.uv.sources] installs cramera and cramera-protocol
+            # from a commit of the cramera repository; this checkout's packages are the
+            # ones installed, and every workspace member is named here as a path
+            arguments.append("--no-sources")
         for requirement in editable:
             arguments += ["-e", requirement]
         if self.with_usd:
