@@ -7,3 +7,4 @@ https://github.com/code-iai/iai_tiago_description.git	095ffd882a68cbabd9f7c82ce6
 https://github.com/pal-robotics/pmb2_robot.git	8c2758eb91eac80a626df0ded51cb18d3fd7d215	pmb2_description
 https://github.com/pal-robotics/pal_gripper.git	485b535532c04b0ce31a00ad431d99e2714c0d54	pal_gripper_description
 https://github.com/cram2/cram_ros2_packages.git	8d2b419a6947b30f8fb671271f776420496750f1	json_msgs
+https://github.com/pr2-config-iai/pr2_controllers.git	5e9a9750c32af21aca28746036a6c5c05f477d01	pr2_controllers_msgs
