@@ -11,6 +11,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 
 import { Bounds } from './bounds.js';
+import { CameraFocusMarker } from './camera-focus-marker.js';
 
 /**
  * The camera's lens and clipping planes unless a scene asks for others.
@@ -122,6 +123,12 @@ export class SceneView {
   controls;
 
   /**
+   * The marker at the camera's focus, drawn while the camera is moved by hand.
+   * @type {CameraFocusMarker}
+   */
+  focusMarker;
+
+  /**
    * The ground plane, which only shows shadows.
    * @type {THREE.Mesh}
    */
@@ -167,6 +174,7 @@ export class SceneView {
     this.controls.enableDamping = true;
     this.controls.zoomToCursor = true;
     this.controls.addEventListener('change', () => this.requestRender());
+    this.focusMarker = new CameraFocusMarker(this);
     this.ground = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE),
       new THREE.ShadowMaterial({ opacity: GROUND_SHADOW_OPACITY }),

@@ -40,8 +40,11 @@ through a plugin.
 `cramera-bridge` is the only package that imports the CRAM workspace (`coraplex`,
 `cramph`, `semantic_digital_twin`, `krrood_spatial_math`, `giskardpy`, `krrood`,
 `segmind`, ...), so a CRAM change only
-needs that package to follow; `AGENTS.md` states the rule and
-`packages/bridge/test/test_cram_boundary.py` checks it. Other packages reach CRAM through
+needs that package to follow. It is a package of the CRAM workspace itself
+([`cramera_bridge/`](https://github.com/cram2/cognitive_robot_abstract_machine/tree/main/cramera_bridge)), which installs this repository's viewer and protocol
+at the commit its `pyproject.toml` names; no package of this repository imports CRAM.
+`AGENTS.md` states the rule and
+`packages/protocol/test/test_cram_boundary.py` checks it. The packages here reach CRAM through
 `cramera_bridge` functions that take and return protocol documents, or through a child
 process: the plan builder reads its catalog from `cramera_bridge.plans.workspace` as
 `RobotModel`, `ObjectModel` and `ActionCatalog` documents and writes demos that hand

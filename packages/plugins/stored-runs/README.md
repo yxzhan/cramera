@@ -11,7 +11,7 @@ CRAMERA_STORED_RUNS=sqlite:////work/task_runs.sqlite cramera
 
 The runs are read through the source a project registers under the entry-point group
 `cramera.stored_runs`, as `cramera-replay-run` reads them (see
-[`packages/bridge/README.md`](../../bridge/README.md)); the plugin reaches the CRAM
+[cramera-bridge's README](https://github.com/cram2/cognitive_robot_abstract_machine/tree/main/cramera_bridge/README.md)); the plugin reaches the CRAM
 workspace only through `cramera-bridge`, so the viewer runs in an environment with the
 CRAM workspace and, for worlds built from ROS packages, with ROS sourced.
 

@@ -10,8 +10,8 @@ script needs only the standard library and uv.
 
 A package of the CRAM workspace whose distribution this repository also provides, such
 as CRAM's own earlier ``cramera``, is left out, so this repository's package is the one
-installed. cramera-bridge is installed from this repository while it lives here, and
-from the CRAM workspace once it moved there.
+installed. cramera-bridge is a package of the CRAM workspace and is installed from
+there.
 """
 
 from __future__ import annotations
@@ -143,11 +143,6 @@ class PackageDirectory:
     The optional dependencies installed with it in a stack with CRAM.
     """
 
-    needs_cram: bool = False
-    """
-    Whether the package is installed only together with CRAM.
-    """
-
     def directory(self) -> Path:
         """
         :return: The package's absolute directory.
@@ -178,11 +173,6 @@ VIEWER_PACKAGES = (
 )
 """
 The viewer and its plugins, which install without CRAM.
-"""
-
-CRAM_PACKAGES = (PackageDirectory("packages/bridge", needs_cram=True),)
-"""
-This repository's packages that need the CRAM workspace.
 """
 
 USD_PACKAGE = PackageDirectory("packages/usd", extra=Extra.TEST)
@@ -289,14 +279,9 @@ class StackInstallation:
 
     def repository_packages(self) -> List[PackageDirectory]:
         """
-        :return: This repository's packages the stack installs; cramera-bridge only while
-            it lives in this repository.
+        :return: This repository's packages the stack installs.
         """
         packages = list(VIEWER_PACKAGES)
-        if self.cram is not None:
-            packages += [
-                package for package in CRAM_PACKAGES if package.directory().is_dir()
-            ]
         if self.with_usd:
             packages.append(USD_PACKAGE)
         return packages
@@ -311,7 +296,7 @@ class StackInstallation:
         if self.cram is not None:
             provided = [
                 distribution_name(package.directory())
-                for package in VIEWER_PACKAGES + CRAM_PACKAGES + (USD_PACKAGE,)
+                for package in VIEWER_PACKAGES + (USD_PACKAGE,)
                 if package.directory().is_dir()
             ]
             editable += [
@@ -415,6 +400,10 @@ class StackInstallation:
         ]
         if self.cram is not None:
             lines += [
+                "",
+                "The plan builder offers the object libraries named in",
+                "CRAMERA_OBJECT_LIBRARIES:",
+                f"  export CRAMERA_OBJECT_LIBRARIES={REPOSITORY_ROOT / 'resources/private_meshes'}",
                 "",
                 "Robot demos and cramera-bridge's tests also need ROS 2 and the robot",
                 "descriptions; source them before running one:",

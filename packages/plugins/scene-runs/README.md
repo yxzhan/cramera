@@ -17,12 +17,11 @@ The catalog file names the runs, in the order the tab offers them:
 {
   "runs": [
     {
-      "identifier": "pr2_transfer",
-      "label": "PR2 vessel transfer",
-      "command": ["python", "-m", "cramera_bridge.demos.query_stepping",
-                  "--bundle", "/srv/cramera-phone/demos/aicor_medical_lab",
-                  "--name", "{recording}"],
-      "scene": "aicor_medical_lab_pr2_query_stepper"
+      "identifier": "garmi_apartment",
+      "label": "GARMI carries a bowl and a spoon",
+      "command": ["python", "-m", "cramera_bridge.demos.garmi_apartment",
+                  "--step-queries", "--name", "{recording}"],
+      "scene": "garmi_pick_place"
     }
   ]
 }

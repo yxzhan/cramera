@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Vanessa Hassouna" }]
 # The CRAM packages (coraplex, semantic_digital_twin, giskardpy) come from the CRAM
 # workspace and are not installable from an index; only the world and the task demo
-# need them, through cramera-bridge (the "bridge" extra).
+# need them, through cramera-bridge (the "bridge" extra), a package of that workspace.
 dependencies = [
     "cramera==1.0.0",
     "cramera-protocol==1.0.0",
@@ -23,7 +23,7 @@ classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS In
 
 [project.optional-dependencies]
 physics = ["mujoco>=3.2"]
-bridge = ["cramera-bridge==1.0.0"]
+bridge = ["cramera-bridge>=26.11.0"]
 
 [project.scripts]
 cramera-laboratory-transfer = "cramera_laboratory.transfer:main"

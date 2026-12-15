@@ -8,6 +8,13 @@ pose when the native runtime is installed. The rack and glassware, scale,
 centrifuge, refrigerator, drawer and dispenser are included. Only the small lab is
 shipped; its assets need no SSH copy.
 
+> **The PR2 demos are unavailable at present.** They ran through
+> `cramera_bridge.laboratory`, which was left out when `cramera-bridge` moved into the
+> CRAM workspace and is to be built anew there. Until then the page opens the workbench
+> with its manual controls and physics, and offers setup help in place of the robot
+> preview, the transfer and the workflow; what this page says about them describes the
+> state they return to.
+
 ## Install the full local PR2 runtime
 
 Use a current cramera checkout, Python 3.12 and

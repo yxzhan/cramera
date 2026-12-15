@@ -15,7 +15,7 @@ classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS In
 [project.optional-dependencies]
 # Listing and replaying runs needs cramera-bridge's stored runs and the CRAM workspace,
 # which comes from the CRAM workspace and is not installable from an index.
-bridge = ["cramera-bridge==1.0.0"]
+bridge = ["cramera-bridge>=26.11.0"]
 
 [project.entry-points."cramera.plugins"]
 stored-runs = "cramera_stored_runs.plugin:StoredRunsPlugin"

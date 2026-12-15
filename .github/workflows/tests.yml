@@ -1,7 +1,8 @@
 # Runs every package's tests on its own, as CRAM's rules ask, with the coverage floor
 # of 85 %, and checks that the Python code is formatted. CI has no CRAM workspace, so
-# cramera-questions, cramera-bridge, the plan builder and the stored runs plugin run
-# only their tests without CRAM, measured over the modules those tests reach.
+# cramera-questions, the plan builder and the stored runs plugin run only their tests
+# without CRAM, measured over the modules those tests reach. cramera-bridge is a package
+# of the CRAM workspace and is tested there.
 name: Tests
 
 on:
@@ -30,28 +31,6 @@ jobs:
             coverage: >-
               --cov=cramera_questions.exceptions
               --cov=cramera_questions.plugin
-          - package: bridge
-            install: -e ./packages/bridge
-            coverage: >-
-              --cov=cramera_bridge.database.runs
-              --cov=cramera_bridge.demo_script
-              --cov=cramera_bridge.documents
-              --cov=cramera_bridge.laboratory.command
-              --cov=cramera_bridge.export.scene_index
-              --cov=cramera_bridge.live.activity
-              --cov=cramera_bridge.live.marker_topics
-              --cov=cramera_bridge.live.query_steps
-              --cov=cramera_bridge.live.recorded_collision_checks
-              --cov=cramera_bridge.live.recording
-              --cov=cramera_bridge.live.segments
-              --cov=cramera_bridge.live.world_lock
-              --cov=cramera_bridge.plans.objects
-              --cov=cramera_bridge.questions.matching
-              --cov=cramera_bridge.questions.presets
-              --cov=cramera_bridge.questions.recorded.bundle
-              --cov=cramera_bridge.questions.recorded.urdf
-              --cov=cramera_bridge.scenes.presentation
-              --cov=cramera_bridge.stored_runs.database_uri
           # The converter's tests need usd-core; the viewer is installed as well, so
           # the screenshot step is tested.
           - package: usd
@@ -71,7 +50,7 @@ jobs:
             install: -e ./packages/plugins/stored-runs
           - package: plugins/laboratory
             module: cramera_laboratory
-            install: -e './packages/plugins/laboratory[physics]' -e ./packages/bridge
+            install: -e './packages/plugins/laboratory[physics]'
           - package: plugins/scene-builder
             module: cramera_scene_builder
             install: -e './packages/plugins/scene-builder[e57]'

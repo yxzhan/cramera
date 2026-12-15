@@ -31,7 +31,7 @@ the branch [`archive/pre-v1`](https://github.com/AICOR-Solutions/cramera/tree/ar
 | [`cramera-protocol`](packages/protocol) | The formats and messages: scene bundles, the scenes index, live messages, routes, versions. Python and the browser read the same definitions. | done |
 | [`cramera`](packages/viewer) | The viewer: HTTP server, scene catalog, plugins, the browser application, screenshots, the static site export. Runs without CRAM. | done |
 | [`cramera-usd`](packages/usd) | Converting an Isaac Sim or USD stage into a scene bundle, with the export gate and the robot separation audit. | done |
-| [`cramera-bridge`](packages/bridge) | Live publishing from a running plan, recording, onboarding demos, task demos. | done |
+| [`cramera-bridge`](https://github.com/cram2/cognitive_robot_abstract_machine/tree/main/cramera_bridge) | Live publishing from a running plan, recording, onboarding demos, task demos. A package of the CRAM workspace, not of this repository. | done |
 | [`cramera-questions`](packages/questions) | The viewer plugin asking recorded scenes questions in the entity query language; `cramera-bridge`'s question engine answers them. | done |
 | [`cramera-scene-builder`](packages/plugins/scene-builder) | Compose scenes from bundles, meshes and reference scans in a full-window builder. | done |
 | [`cramera-offline`](packages/plugins/offline) | Guided presentations without a robot or network, and `cramera-check-bundle`. | done |
@@ -46,8 +46,8 @@ Recordings made with earlier versions open unchanged: a document without a
 
 ## Install the whole stack
 
-One command installs the viewer, every plugin, `cramera-bridge` and the CRAM workspace
-into one virtual environment, all editable:
+One command installs the viewer, every plugin and the CRAM workspace, of which
+`cramera-bridge` is a package, into one virtual environment, all editable:
 
 ```bash
 python3 scripts/install_stack.py
@@ -66,8 +66,10 @@ below 8 next to CRAM, since ROS 2's `launch_testing` plugin does not load into p
 and `--dry-run` prints the commands without running them. Running it again updates the
 environment in place.
 
-It also fetches the object libraries the plan builder offers, the submodules under
-`resources/` (`git submodule update --init`).
+It also fetches the object libraries for the plan builder, the submodules under
+`resources/` (`git submodule update --init`). The plan builder offers the libraries
+named in `CRAMERA_OBJECT_LIBRARIES`:
+`export CRAMERA_OBJECT_LIBRARIES=$PWD/resources/private_meshes`.
 
 Robot demos and `cramera-bridge`'s tests also need ROS 2 Jazzy and the robot
 descriptions: source `/opt/ros/jazzy/setup.bash` and the ROS workspace that CRAM's
@@ -317,7 +319,7 @@ file, unchanged, with every plan executor it creates for its world shown in the 
 and keep publishing until Ctrl-C:
 
 ```bash
-pip install ./packages/questions ./packages/bridge   # inside the CRAM environment
+pip install './packages/questions[bridge]'   # inside the CRAM environment, which holds cramera-bridge
 cramera-live demo.py -- --demo-option value
 cramera --no-browser
 # then open http://127.0.0.1:8711/?live=http://127.0.0.1:8765
@@ -331,11 +333,10 @@ without keeping a publisher up.
 
 A robot task demo started with `--step-queries` is held at each query it asks of its
 own until **Next** in the **Queries** panel moves it on, and saves its recording with
-the queries (`--name` names it, `--no-hold` runs on). The PR2's vessel transfer and
-GARMI carrying a bowl and a spoon across the apartment ship as such demos:
+the queries (`--name` names it, `--no-hold` runs on). GARMI carrying a bowl and a spoon
+across the apartment ships as such a demo:
 
 ```bash
-python -m cramera_bridge.demos.query_stepping --bundle ~/.cramera/scenes/aicor_medical_lab
 python -m cramera_bridge.demos.garmi_apartment --step-queries
 ```
 
@@ -355,7 +356,7 @@ each event shown under the slider.
 
 A project that stores the runs it simulated, such as the successful runs of CRAM's
 RoboCasa experiments, can have cramera replay one without a script of its own. The
-project registers a source of its runs (see `packages/bridge/README.md`): the source
+project registers a source of its runs (see [cramera-bridge's README](https://github.com/cram2/cognitive_robot_abstract_machine/tree/main/cramera_bridge/README.md)): the source
 lists the runs a database holds, builds the world one ran in with the project's own
 code, and hands over the positions of the world's degrees of freedom over time.
 

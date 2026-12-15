@@ -6,6 +6,13 @@ real PR2, runs the complete vessel-transfer demo locally, follows its live motio
 and replays its recording. The small scene and five device bundles are shipped;
 the expanded room is excluded.
 
+> **The PR2 demos are unavailable at present.** They ran through
+> `cramera_bridge.laboratory`, which was left out when `cramera-bridge` moved into the
+> CRAM workspace and is to be built anew there. Until then the page opens the workbench
+> with its manual controls and physics, and offers setup help in place of the robot
+> preview, the transfer and the workflow; what this page says about them describes the
+> state they return to.
+
 ## Local PR2 setup
 
 The robot preview and demo require the full CRAM workspace, `cramera-bridge`,
@@ -102,6 +109,6 @@ the robot resources' source manifests and available licence notices.
 python -m pytest -q packages/plugins/laboratory/test
 ```
 
-Physics tests need `[physics]`. The bridge owns native CRAM integration tests;
-the plugin's tests exercise the page, controls, process lifecycle, reruns, live
+Physics tests need `[physics]`. The plugin's tests stand in for the bridge's laboratory
+command and exercise the page, controls, process lifecycle, reruns, live
 proxy and missing-dependency behavior without CRAM.

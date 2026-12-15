@@ -36,8 +36,9 @@ cramera
   `model.urdf` with its meshes beside it, named by the library's `collection.json`
   where it has one. The repository's `resources/` holds `private_meshes`, a checkout of
   [sunava/semantic_digital_twin_meshes](https://github.com/sunava/semantic_digital_twin_meshes),
-  as a git submodule (`git submodule update --init`); further libraries are named in
-  `CRAMERA_OBJECT_LIBRARIES`, separated like `PATH`. A library model is identified as
+  as a git submodule (`git submodule update --init`). The libraries offered are those
+  named in `CRAMERA_OBJECT_LIBRARIES`, separated like `PATH`, so name that checkout
+  there (`export CRAMERA_OBJECT_LIBRARIES=$PWD/resources/private_meshes`). A library model is identified as
   `<library>/<path of its URDF>`, drawn with its links in the 3D view, and merged into
   the demo's world free to move and graspable, its links named below the object's
   identity. Its environments, such as `environments/aicor_medical_lab`, become plan

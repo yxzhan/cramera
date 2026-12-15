@@ -1,5 +1,5 @@
 /**
- * One graph tab: the plan, statechart or kinematics graph of the shown
+ * One graph tab: the statechart or kinematics graph of the shown
  * scene; clicking a node lights it up in the 3D view. A view holding recorded
  * statecharts follows the playback, drawing the chart of the shown frame.
  */
@@ -10,10 +10,10 @@ import { GraphView } from './graph-view.js';
 import { momentAt, NO_CHART_AT_FRAME, NO_MOMENT, statechartView } from './recorded-statechart.js';
 
 /**
- * The titles of the views, in the order their tabs are offered.
+ * The titles of the views, in the order their tabs are offered. The plan is the
+ * statechart, so it has no tab of its own.
  */
 export const VIEW_TITLES = Object.freeze({
-  [GraphViewName.PLAN]: 'Plan',
   [GraphViewName.STATECHART]: 'Statechart',
   [GraphViewName.KINEMATICS]: 'Kinematics',
 });

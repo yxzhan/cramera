@@ -1,15 +1,18 @@
 """
 Shared fixtures of the laboratory's tests.
 
-The simulation tests need MuJoCo; without it they are left out. Native laboratory world
-and robot task tests live in cramera-bridge.
+The simulation tests need MuJoCo; without it they are left out. The robot demos' bridge
+command is a stand-in, see :func:`bridge_laboratory_command`.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import sys
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from typing_extensions import Any, Callable
@@ -27,6 +30,7 @@ from cramera_laboratory.resources import (
     LaboratoryShelf,
 )
 from cramera_protocol.laboratory.physics import LaboratoryName
+from cramera_protocol.laboratory.runs import LaboratoryTask
 from cramera_protocol.viewer import ViewerRoute
 
 from .dataset.simulations import RecordingFactory
@@ -156,3 +160,40 @@ def post(answerer) -> Callable[[str, Any], Response]:
     return lambda route, body: send(
         answerer, HttpMethod.POST, route, json.dumps(body).encode("utf-8")
     )
+
+
+# %% cramera-bridge
+
+
+def stand_in_module(name: str) -> ModuleType:
+    """
+    :param name: A module's dotted name.
+    :return: An empty module of that name which ``importlib`` finds once it is installed.
+    """
+    module = ModuleType(name)
+    module.__spec__ = ModuleSpec(name, loader=None, is_package=True)
+    module.__path__ = []
+    return module
+
+
+@pytest.fixture(autouse=True)
+def bridge_laboratory_command(monkeypatch) -> ModuleType:
+    """
+    Install a stand-in for ``cramera_bridge.laboratory.command``, which no cramera-
+    bridge offers at present, as it is in an environment without the CRAM workspace: it
+    names a missing library, so the robot demos are unavailable unless a test says
+    otherwise.
+
+    :return: The stand-in command module.
+    """
+    bridge = stand_in_module("cramera_bridge")
+    laboratory = stand_in_module("cramera_bridge.laboratory")
+    command = stand_in_module(LaboratoryTask.COMMAND)
+    command.missing_libraries = lambda: ["coraplex"]
+    command.prepare_preview = lambda bundle, scenes: None
+    command.runner = lambda demo: None
+    bridge.laboratory = laboratory
+    laboratory.command = command
+    for module in (bridge, laboratory, command):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    return command

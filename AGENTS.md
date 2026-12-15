@@ -5,20 +5,26 @@ together.
 
 ## CRAM is reached through cramera-bridge only
 
-`packages/bridge` (`cramera_bridge`) is the only package that imports the CRAM workspace:
+`cramera-bridge` (`cramera_bridge`) is the only package that imports the CRAM workspace,
+and it lives there: `cramera_bridge/` of
+[cram2/cognitive_robot_abstract_machine](https://github.com/cram2/cognitive_robot_abstract_machine),
+with its tests under `test/cramera_bridge_test`. No package of this repository imports
 `coraplex`, `cramph`, `semantic_digital_twin`, `giskardpy`, `krrood` (a namespace its
 many `krrood-*` distributions share, `probabilistic_models` and `random_events`
 included), `krrood_spatial_math`, `krrood_compute_resources`, `krrood_synchronization`,
-`random_events_lib`, `segmind`, `robokudo`, `physics_simulators` and `experiments`, and
+`random_events_lib`, `segmind`, `robokudo`, `physics_simulators` or `experiments`, nor
 the `probabilistic_model` and `random_events` of older checkouts. When CRAM changes,
-`cramera-bridge` is the only package that has to change with it.
+`cramera-bridge` is the only package that has to change with it, in a pull request to
+the CRAM workspace. A change that needs a new protocol document or route is merged here
+first; the bridge's pull request then names the commit of this repository it builds on
+(`[tool.uv.sources]` of the workspace's `pyproject.toml`).
 
-Every other package, the plugins included, reaches CRAM through `cramera-bridge`'s API or
-through the protocol (`cramera_protocol`):
+Every package of this repository, the plugins included, reaches CRAM through
+`cramera-bridge`'s API or through the protocol (`cramera_protocol`):
 
-- Do not add an `import` or `from ... import` of a CRAM package outside `packages/bridge`,
-  in source or in tests, and not behind `TYPE_CHECKING` either.
-- What a package outside `packages/bridge` needs from CRAM, such as a catalog of native
+- Do not add an `import` or `from ... import` of a CRAM package to this repository, in
+  source or in tests, and not behind `TYPE_CHECKING` either.
+- What a package of this repository needs from CRAM, such as a catalog of native
   actions, a world built from a plan or a plan run, is offered by `cramera-bridge` as data
   in the protocol's documents, or as a function of `cramera_bridge` that takes and returns
   such documents. Add it there; do not hand native CRAM objects across the boundary.
@@ -31,17 +37,18 @@ through the protocol (`cramera_protocol`):
   of every action. When CRAM renames or moves a class, update its path there and keep
   its identifier; when it renames an enumeration member or an action field, add it to
   the entry's `renamed` or to `FIELD_RENAMES`. When CRAM adds an action, a robot or a
-  surface type, pin it. `test/live/test_names.py` fails until the table follows CRAM.
+  surface type, pin it. The bridge's `live/test_names.py` fails until the table follows
+  CRAM.
   Labels shown to people and EQL queries follow CRAM's names by design.
 
 Check a change with:
 
 ```bash
-grep -rnE --exclude-dir=build "^\s*(from|import) (coraplex|cramph|semantic_digital_twin|giskardpy|krrood|krrood_spatial_math|krrood_compute_resources|krrood_synchronization|random_events_lib|segmind|robokudo|physics_simulators|experiments|probabilistic_model|random_events)\b" packages --include=*.py | grep -v "^packages/bridge/"
+grep -rnE --exclude-dir=build "^\s*(from|import) (coraplex|cramph|semantic_digital_twin|giskardpy|krrood|krrood_spatial_math|krrood_compute_resources|krrood_synchronization|random_events_lib|segmind|robokudo|physics_simulators|experiments|probabilistic_model|random_events)\b" packages --include=*.py
 ```
 
-which lists nothing. `packages/bridge/test/test_cram_boundary.py` runs the same check in
-the test suite and fails on any such import.
+which lists nothing. `packages/protocol/test/test_cram_boundary.py` runs the same check
+in the test suite and fails on any such import.
 
 ## Changelog entries go into `changelog.d/`, never into `CHANGELOG.md`
 

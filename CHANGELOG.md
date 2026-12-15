@@ -8,6 +8,16 @@ which this repository was mirrored until 22 Oct 2026.
 ## 1.0.0 · in progress since 22 Oct 2026
 
 ### Removed
+- **cramera-bridge is no longer a package of this repository.** It moved into the CRAM
+  workspace, `cramera_bridge/` of cram2/cognitive_robot_abstract_machine, where it is
+  developed and tested from now on; `scripts/install_stack.py` installs it from there,
+  and the `[bridge]` extras of cramera-questions and the plugins ask for
+  `cramera-bridge>=26.11.0`. No package here imports CRAM any more, which
+  `packages/protocol/test/test_cram_boundary.py` checks. Two things went with it:
+  `cramera_bridge.laboratory`, so the Physical lab's PR2 preview, transfer and workflow
+  are unavailable until they are built anew, and the offering of `resources/` without
+  naming it, so the plan builder's object libraries are named in
+  `CRAMERA_OBJECT_LIBRARIES`.
 - **The Tour, Knowledge, Steps, Plan tree and Chart states tabs.** The knowledge
   graph duplicated what EQL answers, the viewer's own plan tree and statechart tree
   duplicated the questions plugin's Plan and Statechart graphs, the timeline already
@@ -26,6 +36,10 @@ which this repository was mirrored until 22 Oct 2026.
   removed.
 
 ### Added
+- **A yellow marker shows where the camera is focused.** While the camera is moved by
+  hand, a yellow ball stands at the point it orbits around, as RViz draws it, and goes a
+  moment after the camera rests, so it never shows in a still view or in a recording
+  (#170).
 - **The scene picker offers the runs stored in a database.** With
   `cramera-stored-runs` installed and `CRAMERA_STORED_RUNS` naming one or more database
   URIs, the picker offers each run their sources list beside the saved bundles, its task
@@ -491,6 +505,33 @@ which this repository was mirrored until 22 Oct 2026.
   robot in the builder keeps its height.
 
 ### Fixed
+- **A live bundle another version of cramera wrote no longer stops the live view.** The
+  publisher read the `scene.json` of `__live__` before writing it again, and failed on
+  one it could not read, such as one written by another version of cramera with a key
+  this one does not know (`RobotDescription does not know the keys ['cameras']`):
+  `/live_scene` answered 400 and the viewer kept waiting for the bundle of its world
+  until `~/.cramera/scenes/__live__` was deleted by hand. A bundle whose `scene.json`
+  cannot be read now counts as showing no model and is written again, with a warning
+  that names the file and why it could not be read (#161).
+- **The name of a recording to save is no longer wiped while it is typed.** The Live
+  panel built its recording controls anew with every status it read, once a second, so
+  the name field of an ended recording was replaced by an empty one about a second after
+  a person started typing, and the run could hardly be saved. The controls are now built
+  anew only when the recording's state changes, and the sentence about its frames is
+  updated in place (#163).
+- **A mesh named by its ROS package is shown live and recorded.** A demo that gives an
+  object's mesh as a `package://` reference, as the HSR's MuJoCo demo gives its milk
+  (`package://iai_objects/objects/milk.stl`), stopped `cramera-live` with `The mesh file
+  'package:/iai_objects/objects/milk.stl' does not exist.`: the live objects, and the
+  objects and models written into a bundle, read a mesh's filename as a path. They now
+  find a mesh's file as CRAM does, through the mesh's `local_file`, and a missing mesh
+  is named as the shape names it. The laboratory preview also keeps the license notices
+  of a robot mesh's package when the mesh is named by its package (#162).
+- **A recorded bundle keeps the opacity of a shape's colour.** A free object with several
+  shapes drawn in their colours was written as one OBJ mesh, which cannot hold an
+  opacity, so every window and glass pane of a recorded lab showed as opaque. A body with
+  a shape whose colour is translucent is now written as one binary glTF mesh, whose
+  materials carry each shape's colour and blend where it is translucent (#172).
 - The laboratory's tool goals at a vessel are bound relative to the world rather than to
   the PR2's base. CRAM binds a goal relative to the robot's root when it starts, and the
   held base still gives by up to a millimetre while the arm reaches, so the tool stopped
@@ -795,6 +836,10 @@ which this repository was mirrored until 22 Oct 2026.
   meshes are now found beside the URDF.
 
 ### Changed
+- **The Plan tab of the questions graphs is gone.** Since the plan and the motion
+  statechart are one thing in CRAM, the graph tabs listed them twice under two names;
+  only the Statechart tab and the Kinematics tab remain. Recordings that hold a plan
+  graph still load (#169).
 - **cramera-bridge follows CRAM main's keyword-only semantic_digital_twin.** Since
   cram2/cognitive_robot_abstract_machine#1084, semantic_digital_twin's classes and
   methods take keyword arguments only, so the bridge, the demos and the plan builder

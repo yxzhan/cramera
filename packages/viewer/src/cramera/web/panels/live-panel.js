@@ -240,6 +240,20 @@ export class LivePanel {
   #notice;
 
   /**
+   * The recording's state and whether it is written, as the recording's controls show
+   * them, or null while they show none. The controls are built anew only when it
+   * changes, so a name being typed outlives the status read every second.
+   * @type {string|null}
+   */
+  #recordingLayout = null;
+
+  /**
+   * The sentence saying what the recording is doing, among its controls.
+   * @type {HTMLElement|null}
+   */
+  #recordingSummary = null;
+
+  /**
    * Whether a connection is wanted.
    * @type {boolean}
    */
@@ -428,7 +442,7 @@ export class LivePanel {
     else this.#state.textContent = `Connected to ${info[LiveInfoKey.PUBLISHER]}; it offers ${offeredText(info[LiveInfoKey.CAPABILITIES] ?? [])}.`;
     showBusy(this.#state, connecting && !info);
     this.panel.element.dataset.connected = String(Boolean(connecting && info));
-    if (!info || !(info[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.RECORDING)) this.#recording.replaceChildren();
+    if (!info || !(info[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.RECORDING)) this.#clearRecording();
     this.#markers.hidden = !(connecting && (info?.[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.MARKERS));
   }
 
@@ -436,14 +450,33 @@ export class LivePanel {
    * @param {Object} status The recording's status.
    */
   showRecording(status) {
-    const document = this.panel.element.ownerDocument;
     const state = status[RecordingStatusKey.STATE];
-    const summary = document.createElement('p');
+    // the controls depend on the state and, once the recording ended, on whether it is
+    // written: a recording shows Stop, a written ended recording the save form and
+    // Discard, anything else only the summary. A control that depends on more of the
+    // status must add it to this key, or it is not shown when that part changes.
+    const layout = `${state}:${isWritten(status)}`;
+    if (layout === this.#recordingLayout) {
+      this.#recordingSummary.textContent = recordingText(status);
+      return;
+    }
+    const summary = this.panel.element.ownerDocument.createElement('p');
     summary.textContent = recordingText(status);
     const controls = [summary];
     if (state === RecordingState.RECORDING) controls.push(this.#button('Stop recording', () => this.#actions.stopRecording()));
     if (state === RecordingState.FINALIZED && isWritten(status)) controls.push(this.#saveForm(), this.#button('Discard', () => this.#actions.discardRecording()));
     this.#recording.replaceChildren(...controls);
+    this.#recordingLayout = layout;
+    this.#recordingSummary = summary;
+  }
+
+  /**
+   * Show no recording controls, so that the next status builds them anew.
+   */
+  #clearRecording() {
+    this.#recording.replaceChildren();
+    this.#recordingLayout = null;
+    this.#recordingSummary = null;
   }
 
   /**

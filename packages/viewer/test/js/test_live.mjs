@@ -432,6 +432,30 @@ test('the Live panel connects, reports what the publisher offers, and drives the
   assert.equal(recording.children.length, 0);
 });
 
+test('the Live panel keeps the name being typed while the same recording status is read again', () => {
+  const panel = new LivePanel(new FakeDocument(), new LiveActions(() => {}, () => {}, async () => {}, async () => {}, async () => {}));
+  const [, , recording] = panel.panel.element.children;
+  const ended = (frames) => ({
+    [RecordingStatusKey.STATE]: RecordingState.FINALIZED,
+    [RecordingStatusKey.SCENE_NAME]: '__recording__',
+    [RecordingStatusKey.FRAME_COUNT]: frames,
+  });
+  panel.showConnecting(true, INFO, 'http://127.0.0.1:9000');
+  panel.showRecording(ended(40));
+  const save = recording.children[1];
+  save.children[0].value = 'my_run';
+  panel.showRecording(ended(40));
+  panel.showRecording(ended(41));
+  assert.equal(recording.children[1], save);
+  assert.equal(save.children[0].value, 'my_run');
+  assert.match(recording.children[0].textContent, /41 frames/);
+  panel.showRecording({ [RecordingStatusKey.STATE]: RecordingState.IDLE });
+  assert.equal(recording.children.length, 1);
+  panel.showRecording(ended(41));
+  assert.notEqual(recording.children[1], save);
+  assert.equal(recording.children[1].children[0].value, '');
+});
+
 test('the Live panel shows the waiting sign until the publisher answers', () => {
   const panel = new LivePanel(new FakeDocument(), new LiveActions(() => {}, () => {}, async () => {}, async () => {}, async () => {}));
   const [, state] = panel.panel.element.children;
