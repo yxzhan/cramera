@@ -24,9 +24,7 @@ RUN cd /context \
 FROM intel4coro/jupyter-ros2:jazzy-py3.12
 
 ARG CRAM_REPOSITORY=https://github.com/cram2/cognitive_robot_abstract_machine.git
-# the newest CRAM commit cramera's main runs its robot demos with; CRAM's main of
-# 12 Nov 2026 renamed RobotSpecification's arguments the GARMI demo passes
-ARG CRAM_REF=d938a05b9729d3a30f0685e17fef8ceb08073ef5
+ARG CRAM_REF=1793017adc2e58b2cdf7a079e5029315e16e11ca
 ARG SCENES_REPOSITORY=https://github.com/AICOR-Solutions/solutions-cramera-scenes.git
 ARG SCENES_REF=main
 # the commit of the submodule resources/private_meshes
