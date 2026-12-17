@@ -24,7 +24,7 @@ RUN cd /context \
 FROM intel4coro/jupyter-ros2:jazzy-py3.12
 
 ARG CRAM_REPOSITORY=https://github.com/cram2/cognitive_robot_abstract_machine.git
-ARG CRAM_REF=1793017adc2e58b2cdf7a079e5029315e16e11ca
+ARG CRAM_REF=195d1ee2c283a5fc5d85f7a3130cad8e5781b63c
 ARG SCENES_REPOSITORY=https://github.com/AICOR-Solutions/solutions-cramera-scenes.git
 ARG SCENES_REF=main
 # the commit of the submodule resources/private_meshes
@@ -89,7 +89,7 @@ print('\n'.join(a for p in i.repository_packages() for a in ('-e', p.requirement
     && UV_CACHE_DIR=/tmp/uv-cache xargs -a /tmp/packages.args -d '\n' \
         uv pip install --python /opt/cramera/venv/bin/python --no-deps --reinstall \
     && rm -rf /tmp/uv-cache /tmp/packages.args \
-    && /opt/cramera/venv/bin/python -c "import cramera, cramera_protocol, cramera_questions.plugin, coraplex, krrood, cramera_bridge.questions.scenes; print('ok')"
+    && /opt/cramera/venv/bin/python -c "import cramera, cramera_protocol, cramera_questions.plugin, coraplex, krrood, cramera_bridge.questions.scenes, cramera_bridge.questions.contract; print('ok')"
 
 # the venv is on the system's Python, which has no ipykernel
 RUN uv pip install -q --no-cache --python /opt/cramera/venv/bin/python ipykernel \
