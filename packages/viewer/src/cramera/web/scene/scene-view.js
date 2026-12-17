@@ -255,11 +255,11 @@ export class SceneView {
    * Look at a box from the front left, above, from far enough to see all of it.
    * @param {Bounds} bounds The box to frame.
    */
-  frame(bounds) {
+  frame(bounds, from = FRAMING_DIRECTION) {
     const center = new THREE.Vector3(...bounds.center());
     const radius = Math.max(Math.hypot(...bounds.size()) / 2, DEFAULT_CAMERA.NEAR * 10);
     const distance = (radius * FRAMING_MARGIN) / Math.sin(THREE.MathUtils.degToRad(this.camera.fov) / 2);
-    const direction = new THREE.Vector3(...FRAMING_DIRECTION).normalize();
+    const direction = new THREE.Vector3(...from).normalize();
     this.lookFrom(center.clone().addScaledVector(direction, distance), center);
   }
 

@@ -36,6 +36,87 @@ which this repository was mirrored until 22 Oct 2026.
   removed.
 
 ### Added
+- **A real robot is described by its robot profile, not by the bridge.** The profile's
+  `realRobot` block names the Giskard a real run starts (`commandingGiskard`), the one
+  a rehearsal starts instead (`simulatingGiskard`, chosen with `CRAMERA_GISKARD=simulating`),
+  each arm's velocity command topic, the camera's topics and the guide a refusal sends a
+  person to. The joint state topics, the gripper action servers and the joints per arm
+  are read from the robot's CRAM description. The preflight (`cramera-preflight`), the
+  arm halt, the arm watchdog, the posture mirror and the validation read both, so a
+  robot other than Tracy needs no change to the bridge; a profile without the block
+  reaches no real robot and its runs are refused with the reason.
+- **Agents on the plan builder (MCP).** `cramera-mcp` (`packages/mcp`) serves the plan
+  builder's tools to MCP clients such as Claude Code over Streamable HTTP: read the
+  site, templates and object models, compose a working plan, check it, validate it,
+  simulate it with or without physics and follow it to its end, save it. Simulation
+  only: no tool reaches the real robot, and while the plan builder is attached to it,
+  validation, simulation and stop are refused. Every tool calls the plan builder's own
+  routes, so its checks and Stop apply unchanged. It listens on a loopback address
+  only, behind an access token; further tools come from the entry point group
+  `cramera.mcp_tools`.
+- **An open plan builder page follows the agent live.** The agent's working plan is
+  shared with the plan builder (`shared-plan` route, topic `plan-builder/shared-plan`
+  of the update stream), and every open page shows each change at once under the note
+  "An agent is editing this plan". A person's unsaved edits are never replaced
+  silently: the page asks (*Keep my plan* / *Take the agent's plan*). The person's edits
+  of the agent's plan go back, so the agent's next tool works on them and its answer
+  says `changedInPage`. An agent's validation plays in the page as if the person had
+  pressed *Validate* (the motion, then the findings), its simulation shows as any run,
+  and the page's Stop stops it. Sharing only displays: nothing is validated, staged or
+  run by the page, on the real robot neither. A validation request says with `shared`
+  whether the pages follow it.
+- **Putting an object into a container.** A place step can put its object into a
+  container object of the plan (placement `into`, "into a container" on the plan
+  builder page): let go above a free spot of the container's floor, clear of its rim,
+  validated like any other place; the object then travels with the container. A
+  library collection may name a model's frames (`frames`): a `grasp` frame is where the
+  model is held from above, a `container_volume` frame marks a container.
+- **Containers of several links, and physics.** A container whose floor is a link of
+  its own, its walls another fixed to it, reads as one container (`ObjectBodies`).
+  Where a robot's fingertips may touch what an object rests on, an object put into a
+  container is set down onto a floor that is a link of its own (let go 4 mm above it)
+  as far as the walls let the gripper down; the walls stay obstacles at the robot's
+  collision buffer. An object that does not fit as held is tried turned a quarter
+  about the container's z-axis. A step putting an object into a container no longer
+  detects the container again. In a physics run a gripper may touch what it holds by
+  friction (`AllowCollisionBetweenGrippersAndWhatTheyHoldByFriction`), every link of a
+  free object gets the grasp contact, a retry's grounding hangs the object held by
+  friction from the gripper, and an object held at the very tips of the fingers counts
+  as held.
+- **Pushed updates instead of polling.** The viewer streams what its pages follow as
+  server-sent events, `GET /api/updates?topics=...` (`cramera.updates`, no new
+  dependency): the live publisher's observations, and plugin topics
+  (`ViewerPlugin.topics()`, plugin API 1.4), such as the plan builder's run, the real
+  robot's posture, the kept layouts and its own publisher's observations. Each topic is
+  read by one thread while a page follows it, more rarely while it rests, and sent only
+  when it changed; streams are bounded in number, send heartbeats and end when their
+  page leaves. The scene page and the plan builder ask nothing while their stream is
+  open and fall back to polling while it is not, or while the page is hidden. The plan
+  builder keeps step cards, object entries and the robots' parts that show the same
+  across renders (`KeyedChildren`), so a drag or click outlives a pushed change.
+- **Moving the twin's furniture on the scene page.** A robot profile names the bodies
+  of its environment a person may move with `movableBodies`, shell-style patterns of
+  their link names. *Move furniture* beside *Build a plan* then highlights such a body
+  under the pointer; it is dragged across the floor and turned with the bar's Turn
+  buttons or Q and E, at once and in the page only. *Done* checks the whole new layout
+  once: `cramera_bridge.plans.arranging` stands every moved body at its new pose in the
+  twin and names, for each, whatever it runs into that it did not touch before. A layout
+  with such a body is not kept; the page marks those bodies and says what each runs
+  into, and *Discard changes* goes back to the kept layout. Nothing is kept while a plan
+  runs. The plan builder keeps the `EnvironmentLayout` in `environment-layouts/` of its
+  data directory, apart from the bundle, hands it to every demo, staging, validation
+  and physics run as `DemoDocument.environmentLayout`, moves the profile's scene and
+  template objects and its zones standing on a moved body along, draws it in its own
+  3D view and takes back a passed validation; the scene page draws its objects on a
+  moved table at their new place at once. *Reset layout* puts every body back; moves
+  not kept are discarded when the page is left.
+  Goal editors follow the moved furniture too: the plan builder hands their
+  generators and routes `PlanBuilderServices.arranged()`, whose profile has the zones
+  and the scene's objects where the furniture took them, and plugins read a kept
+  layout with `PlanBuilderServices.environment_layout` (plugin API 1.3). A bundle cut
+  from a moved environment, sharing its world frame and body names, is drawn with
+  that environment's layout: `PlanScene.showEnvironment` moves the bodies the cut has
+  and passes over the others.
 - **A yellow marker shows where the camera is focused.** While the camera is moved by
   hand, a yellow ball stands at the point it orbits around, as RViz draws it, and goes a
   moment after the camera rests, so it never shows in a still view or in a recording
@@ -505,6 +586,40 @@ which this repository was mirrored until 22 Oct 2026.
   robot in the builder keeps its height.
 
 ### Fixed
+- **A cramera-bridge without the question engine's contract no longer breaks the
+  questions plugin.** The plugin reports the missing module, as it does for a missing
+  krrood, instead of failing to load its routes.
+- **A step that takes hold of something is given a free arm.** A step whose action
+  closes a gripper on something (a pick-up, a grasp, opening or closing by a handle)
+  and leaves its arm to be chosen took the arm already holding the object it acts on,
+  or the arm an earlier step took it with; such as taking a cap off a needle the other
+  arm holds. Its arm is now chosen among the arms whose gripper holds nothing, nearer
+  ones first, as long as one is free (AICOR-Solutions/aicor-platform, needle insertion).
+- **Each arm takes an object by the grasp on its own side.** A step naming one arm of a
+  robot with several chose the object's grasp closest to the robot's root, so Tracy's
+  left arm could reach across to the grasp on her right; the grasp is now the one
+  closest to that arm's shoulder (AICOR-Solutions/aicor-platform, needle insertion).
+- **A real robot whose hands serve no gripper actions can be reached.** Reading a
+  profile's real robot asked every arm's hand for its gripper action server and failed
+  on a hand without one, such as the Walker S2's dexterous hands or the Franka Mobile
+  FR3 Duo's grippers; only hands that serve gripper actions now name one
+  (AICOR-Solutions/aicor-platform#23).
+- **A step acting on a held object no longer looks for it on the table.** Inserting or
+  letting go of an object a gripper holds made the run expect the object where the steps
+  before left it, re-detect it there and fail when it was not found. An object a gripper
+  holds is not expected in place.
+- **The preflight hears a joint state topic that two arms share once.** It waited for
+  a message per arm and never finished early when both arms report on one topic, as
+  the Walker S2's do: it spent its whole wait there and left the arm watchdog's
+  heartbeat one second, which sometimes refused a run on a robot that was ready
+  (AICOR-Solutions/aicor-platform#23).
+- **A run of a robot described outside CRAM is saved again after a motion stalled.**
+  A plan that ended in a stall stores its error with the nodes it watched; their
+  actions refer to the robot's arm, whose class CRAM's database mapping has no table
+  for. Reached first through the world, the arm was stored as a bare semantic
+  annotation, and the plan database refused it as an action's arm (the run ended
+  "save failed"). Each annotation whose class the mapping lacks is now stored as the
+  nearest of its base classes the mapping has, an arm as an arm.
 - **A live bundle another version of cramera wrote no longer stops the live view.** The
   publisher read the `scene.json` of `__live__` before writing it again, and failed on
   one it could not read, such as one written by another version of cramera with a key
@@ -836,6 +951,18 @@ which this repository was mirrored until 22 Oct 2026.
   meshes are now found beside the URDF.
 
 ### Changed
+- **The questions plugin asks a question engine of its own.** It hands every request to a
+  `QuestionEngine` that takes and gives JSON, reads each answer as the protocol's
+  document, and refuses an answer that breaks the protocol. cramera-bridge's question
+  engine is adapted in `cramera_questions.bridge_engine`, imported only where it and
+  krrood are installed, so the routes and their tests need no CRAM workspace.
+- **On the real robot, a profile's skills are all its plans may do.** A step naming no
+  skill, as in a plan written by hand, passed the check for unoffered skills whatever
+  its action. Attached to the real robot, such a step now fails the validation unless
+  one of the profile's skills carries out its action, so a site offering only some
+  skills, like the real Walker S2's parking and looking, cannot be run with another
+  action; a profile listing no skills still offers every native action, and simulation
+  is unchanged (AICOR-Solutions/aicor-platform#23).
 - **The Plan tab of the questions graphs is gone.** Since the plan and the motion
   statechart are one thing in CRAM, the graph tabs listed them twice under two names;
   only the Statechart tab and the Kinematics tab remain. Recordings that hold a plan

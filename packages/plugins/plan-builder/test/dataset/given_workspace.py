@@ -29,6 +29,11 @@ DATASET = Path(__file__).parent
 The directory of the test dataset.
 """
 
+LIBRARY = DATASET / "object_library"
+"""
+The test object library.
+"""
+
 ROBOT_MESH = "milk.stl"
 """
 The mesh of the object directory a written robot description names as its body.
@@ -121,3 +126,18 @@ class GivenWorkspace(CramWorkspace):
         return ActionCatalog.from_json(
             json.loads(self.actions_file.read_text(encoding="utf-8"))
         )
+
+
+@dataclass(frozen=True)
+class LibraryWorkspace(GivenWorkspace):
+    """
+    The test workspace with the test object library beside its meshes.
+    """
+
+    def object_roots(self) -> Dict[str, Path]:
+        return {LIBRARY.name: LIBRARY}
+
+    def objects(self) -> List[ObjectModel]:
+        return super().objects() + [
+            ObjectModel(identifier=f"{LIBRARY.name}/objects/cup/model.urdf", name="Cup")
+        ]

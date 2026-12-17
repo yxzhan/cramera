@@ -27,6 +27,11 @@ function namesFrames(window) {
   return Number.isInteger(window?.[ReplayWindowKey.FIRST_FRAME]) && Number.isInteger(window?.[ReplayWindowKey.LAST_FRAME]);
 }
 
+/**
+ * The class of a row naming an entity, which a press picks.
+ */
+const PICKABLE_ROW = 'pickable';
+
 // %% view
 
 export class AnswerView {
@@ -44,13 +49,29 @@ export class AnswerView {
   #onReplay;
 
   /**
+   * Called with a row's entity when a person presses the row.
+   * @type {function(string): void}
+   */
+  #onPick;
+
+  /**
    * @param {Document} document The page.
    * @param {function(Object): void} onReplay Called with a row's replay window.
+   * @param {function(string): void=} onPick Called with a row's entity when a person
+   *   presses the row, such as to light it up in the 3D view.
    */
-  constructor(document, onReplay) {
+  constructor(document, onReplay, onPick = () => {}) {
     this.element = document.createElement('div');
     this.element.className = 'answer';
     this.#onReplay = onReplay;
+    this.#onPick = onPick;
+  }
+
+  /**
+   * Show no answer.
+   */
+  clear() {
+    this.element.replaceChildren();
   }
 
   /**
@@ -148,6 +169,12 @@ export class AnswerView {
     table.append(head);
     rows.forEach((row, position) => {
       const line = document.createElement('tr');
+      const entity = row[AnswerColumn.ENTITY];
+      line.className = entity === undefined ? '' : PICKABLE_ROW;
+      if (entity !== undefined) {
+        line.title = `Light up ${entity} in the 3D view`;
+        line.addEventListener('click', () => this.#onPick(String(entity)));
+      }
       for (const column of columns) {
         const cell = document.createElement('td');
         cell.textContent = row[column] === undefined ? '' : String(row[column]);

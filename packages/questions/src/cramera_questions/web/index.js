@@ -1,10 +1,11 @@
 /**
  * The questions plugin's browser module: fills the viewer's query slot with the
- * question panel and adds one tab per graph view. Where the plugin's routes do not
+ * question panel and adds its graph views, to the scene page's Knowledge panel where
+ * there is one, else one tab per view. Where the plugin's routes do not
  * answer, as on a static site, both show the scene's recorded answers.
  */
 
-import { PluginName, Serving, ViewerEvent, ViewerInfoKey } from '../../protocol.js';
+import { GraphViewName, PluginName, Serving, ViewerEvent, ViewerInfoKey } from '../../protocol.js';
 import { SidePanel } from '../../panels/panel-host.js';
 import { SlotPanel } from '../../panels/query-slot.js';
 import { GraphPanel, VIEW_TITLES } from './graph-panel.js';
@@ -46,9 +47,13 @@ export function register(context) {
   const sources = new AnswerSources(served ? new QuestionsClient(context.api) : null, new RecordedAnswersClient(context.api));
   const panel = new QuestionsPanel(document, context.bus);
   context.query.fill(new SlotPanel(PluginName.QUESTIONS, PANEL_TITLE, panel.element, panel.status));
-  const graphs = Object.entries(VIEW_TITLES).map(([view, title]) => {
+  // where the scene page has a Knowledge panel the graph views join it, the graph of
+  // the world's bodies first; elsewhere each gets a tab of its own
+  const views = context.knowledge ? [GraphViewName.KINEMATICS, GraphViewName.PLAN, GraphViewName.STATECHART] : Object.keys(VIEW_TITLES);
+  const graphs = views.map((view) => {
     const graph = new GraphPanel(document, view, context.bus);
-    context.panels.add(new SidePanel(graphPanelOf(view), title, graph.element));
+    if (context.knowledge) context.knowledge.addView(graphPanelOf(view), VIEW_TITLES[view], graph.element);
+    else context.panels.add(new SidePanel(graphPanelOf(view), VIEW_TITLES[view], graph.element));
     return graph;
   });
   let loading = null;

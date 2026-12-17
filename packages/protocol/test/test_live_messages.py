@@ -73,6 +73,13 @@ def test_live_documents_round_trip(read_json, document_class, relative_path):
     assert document_class.from_json(document.to_json()) == document
 
 
+def test_a_live_robot_names_the_objects_its_grippers_hold(read_json):
+    roster = RobotRoster.from_json(read_json("live/robots.json"))
+    pr2, tiago = roster.robots
+    assert pr2.held_objects == {"milk": "pr2/l_gripper_tool_frame"}
+    assert tiago.held_objects == {}
+
+
 def test_the_state_reads_poses_by_their_keys(read_json):
     data = read_json("live/state.json")
     state = LiveState.from_json(data)

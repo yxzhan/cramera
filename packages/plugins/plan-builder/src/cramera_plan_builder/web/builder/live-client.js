@@ -7,8 +7,10 @@ import {
   ConstraintActivation,
   ConstraintOperation,
   ConstraintRequestKey,
+  DetectedObjectText,
   LiveObjectKey,
   LivePlanKey,
+  LiveParameter,
   LivePlanNodeKey,
   LiveRoute,
   MonitorSpecificationKey,
@@ -20,6 +22,7 @@ import {
   RobotRosterKey,
   StepConstraintKey,
 } from '../../../protocol.js';
+import { readAddressOf } from '../../../live/live-client.js';
 import { JsonClient } from './builder-api.js';
 import { PlanPose } from './poses.js';
 
@@ -29,6 +32,19 @@ import { PlanPose } from './poses.js';
 const NAMESPACE_SEPARATOR = '/';
 
 // %% client
+
+/**
+ * @param {function(string, Object=): Promise<Response>} fetch Fetches a URL.
+ * @param {string} base The publisher's base URL, as the catalog names it.
+ * @param {string} relay The address of the viewer's relay of the publisher.
+ * @returns {LiveClient} A client of the publisher, reading it through the viewer's relay
+ *   at its default address, as the scene page does: the viewer's port is then the only
+ *   one the page reaches, from another device too, and a publisher that does not answer
+ *   yet is said by the viewer rather than by a refused connection.
+ */
+export function liveClientOf(fetch, base, relay) {
+  return new LiveClient(fetch, readAddressOf(base, relay));
+}
 
 export class LiveClient {
   /**
@@ -93,6 +109,14 @@ export class LiveClient {
    */
   plan() {
     return this.#client.get(this.url(LiveRoute.PLAN));
+  }
+
+  /**
+   * @param {string} key The key of an image a perception step took.
+   * @returns {string} The image's URL.
+   */
+  perceptionImageUrl(key) {
+    return `${this.url(LiveRoute.PERCEPTION_IMAGE)}?${LiveParameter.KEY}=${encodeURIComponent(key)}`;
   }
 
   /**
@@ -166,6 +190,18 @@ export class LiveNames {
   }
 
   /**
+   * @param {Object} monitor A constraint's `MonitorSpecification`.
+   * @returns {boolean} Whether it names an object a detection of the plan finds, which
+   *   the live world holds under no name until the run detected it; the run itself
+   *   still judges such a constraint and reports it in its log.
+   */
+  static namesADetectedObject(monitor) {
+    return Object.values(monitor[MonitorSpecificationKey.PARAMETERS] ?? {}).some(
+      (value) => typeof value === 'string' && value.startsWith(DetectedObjectText.PREFIX),
+    );
+  }
+
+  /**
    * @param {Object} plan The live plan.
    * @param {Array<Object>} steps The performing robot's steps.
    * @returns {Array<Object>} A `ConstraintRequest` for every constraint with a monitor,
@@ -179,7 +215,7 @@ export class LiveNames {
       if (!node) return;
       for (const constraint of step[PlanStepKey.CONSTRAINTS] ?? []) {
         const monitor = constraint[StepConstraintKey.MONITOR];
-        if (!monitor) continue;
+        if (!monitor || LiveNames.namesADetectedObject(monitor)) continue;
         requests.push({
           [ConstraintRequestKey.OPERATION]: ConstraintOperation.ATTACH_MONITOR,
           [ConstraintRequestKey.TEXT]: constraint[StepConstraintKey.TEXT],

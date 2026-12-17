@@ -3,13 +3,14 @@ The viewer plugin answering questions about recorded scenes.
 
 The plugin itself imports nothing of krrood or cramera-bridge, so a viewer without the
 CRAM workspace still loads it and serves its browser module; its routes are built from
-:mod:`cramera_questions.routes`, which hands the questions to cramera-bridge's question
-engine, only where both are installed, and otherwise answer what is missing.
+:mod:`cramera_questions.routes`, which hands the questions to a
+:class:`~cramera_questions.engine.QuestionEngine`: cramera-bridge's question engine,
+adapted in :mod:`cramera_questions.bridge_engine`, only where both are installed, and
+otherwise answer what is missing.
 """
 
 from __future__ import annotations
 
-import importlib
 import importlib.util
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -19,12 +20,14 @@ from pathlib import Path
 
 from typing_extensions import TYPE_CHECKING, Callable, Dict, List, Optional
 
+from cramera.cram_imports import CramImports
 from cramera.http.messages import HttpMethod, Request, Response
 from cramera.plugins import PluginContext, PluginRoute, ViewerPlugin
 from cramera_protocol.live import Capability
 from cramera_protocol.plugins import PluginName
 from cramera_protocol.questions import QuestionsRoute
 from cramera_questions.exceptions import QueryLanguageMissing
+from cramera_questions.routes import QuestionRoutes
 
 if TYPE_CHECKING:
     from cramera_bridge.questions.scenes import SceneQuestionCache
@@ -64,9 +67,9 @@ class QuestionsModule(StrEnum):
     where it and krrood are installed.
     """
 
-    ROUTES = "cramera_questions.routes"
+    ENGINE = "cramera_questions.bridge_engine"
     """
-    :class:`cramera_questions.routes.QuestionRoutes`.
+    :class:`cramera_questions.bridge_engine.BridgeEngine`.
     """
 
 
@@ -94,6 +97,11 @@ class QuestionsDependency(StrEnum):
     The question engine.
     """
 
+    ENGINE_CONTRACT = "cramera_bridge.questions.contract"
+    """
+    The documents the engine answers with, which an older cramera-bridge lacks.
+    """
+
     @property
     def module(self) -> str:
         """
@@ -101,7 +109,9 @@ class QuestionsDependency(StrEnum):
         installed: krrood's query language, since krrood is a namespace its
         distributions share, else the dependency itself.
         """
-        return QUERY_LANGUAGE_MODULE if self is QuestionsDependency.KRROOD else self
+        return (
+            QUERY_LANGUAGE_MODULE if self is QuestionsDependency.KRROOD else self.value
+        )
 
 
 @dataclass(frozen=True)
@@ -233,7 +243,12 @@ class QuestionsPlugin(ViewerPlugin):
         missing = self.installation.missing()
         if missing:
             return UnavailableQuestionRoutes(missing).routes()
-        routes = importlib.import_module(QuestionsModule.ROUTES).QuestionRoutes
-        answering = routes.of_catalog(context.catalog, self.class_index)
-        self.caches[id(context.catalog)] = answering.questions.cache
-        return answering.routes()
+        engine = (
+            CramImports()
+            .module(QuestionsModule.ENGINE)
+            .BridgeEngine.of_catalog(
+                catalog=context.catalog, class_index=self.class_index
+            )
+        )
+        self.caches[id(context.catalog)] = engine.cache
+        return QuestionRoutes(engine=engine).routes()

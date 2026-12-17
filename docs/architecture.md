@@ -88,6 +88,14 @@ holds the run's thread with `HeldQueries`.
   `protocolVersion` into the live `/info` answer. A document without a version is
   version 0 and still readable. An unknown major version is refused with
   `UnsupportedProtocolVersion`.
+- A site (`cramera_protocol.site`, `site.json`) names the environment bundle its
+  robots stand in, each robot by its registry identifier with its profile file, its
+  pose and its commissioning facts (safety limits and further facts kept as data), and
+  the site's zones. Version 1.1 adds an optional `description` (one or two plain
+  sentences for people) and `thumbnail` (a square picture, relative to the site file).
+  A site file must declare its `formatVersion` (1.0 or 1.1); a later minor version's
+  unknown keys are kept. The format is open, the site files belong to whoever runs the
+  site. Nothing in the run path reads a site yet.
 - The browser does not keep a second copy of these names. The viewer generates the
   ES module `protocol.js` from the Python enums, at request time when serving and at
   build time for the static demo site.
@@ -120,10 +128,42 @@ outside the class: dataclasses with a `from_json` classmethod.
   `/api/live/`, so the viewer's port is the only one a page has to reach: the
   observation routes the page follows a run by, with the query parameters each takes,
   and the changes the page makes, each with who may make it (`RELAYED_CHANGES`).
-  Stopping, saving and discarding the recording and executing a resolution stay with
-  this machine; stepping through the queries is also offered behind the proxy. A
-  publisher that does not answer is a 503, one that took the request but did not
-  answer within 30 s is busy, a 504, and the page keeps its connection to it.
+  Stopping, saving and discarding the recording, executing a resolution, moving an
+  object of a staged world and attaching a constraint stay with this machine; stepping
+  through the queries is also offered behind the proxy. A publisher that does not
+  answer is a 503, one that took the request but did not answer within 30 s is busy, a
+  504, and the page keeps its connection to it. Pages wait for a world to be published
+  before they read it: the plan builder's run status says `published` once the run's
+  publisher answers, and the scene page follows an offered world once its offer says
+  so.
+- The viewer pushes what the pages follow: `GET /api/updates?topics=...` is a stream of
+  server-sent events (`cramera.updates`), one per page, which sends each followed
+  topic's value at once and again whenever it changed. A topic is a read the viewer
+  makes itself: the default publisher's observation routes (`live/<route>`, the
+  `LIVE_TOPICS` of the relay), and the topics plugins offer (`ViewerPlugin.topics()`,
+  named `<plugin>/<name>`): the plan builder's run, posture and layouts, and the reads
+  of the publisher its runs and twin publish on (`plan-builder/live/<route>`). One
+  thread reads a topic while some page follows it, at its interval while it changes
+  and at its resting interval once it, or the live world it belongs to, stayed still
+  for two seconds; a route that changes what a topic shows, such as starting a run or
+  keeping a layout, has it read at once. A stream that falls behind sends only the
+  newest value. The viewer serves at most `MAX_UPDATE_STREAMS` streams; each sends a
+  heartbeat every 15 s, notices a client that closed its connection within a second,
+  and ends then, so no stream leaves a thread behind. A page closes its stream while
+  it is hidden (browsers allow only a few connections per server across all tabs).
+- Pages ask only while their stream is not open (connecting, reconnecting, refused,
+  dropped three times within a minute, or hidden), and then as before, slowly while
+  nothing changes: the scene page's `LiveSession` asks each part at its `PollInterval`
+  while the world's state changes and at its `IdleInterval` once it rested for
+  `REST_AFTER`; the plan builder asks for the run every second while one runs (or a
+  request of its own is answered) and every `IDLE_POLL_INTERVAL` otherwise, follows a
+  live world ten times a second except the twin staged in simulation for the scene
+  page, where nothing moves, and asks for the real robot's posture that often only
+  while a mirror reports it. Stop and every other change stay requests of their own.
+- The plan builder shows its lists by key (`KeyedChildren`): a step card, an object's
+  entry or a part of the robots' list that shows the same after a render stays, with
+  its listeners, so a drag or a click started on it outlives the render a pushed
+  change causes; only what changed is replaced.
 - `cramera connect user@server [--container NAME]` reaches a viewer on another machine
   through the user's `ssh`: one shared connection (`-M -S`), the viewer's port forwarded
   with `-L`, or, for a container, every browser connection carried by its own

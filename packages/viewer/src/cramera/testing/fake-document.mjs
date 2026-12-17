@@ -1,8 +1,8 @@
 /**
  * Just enough of the DOM for the viewer's and the plugins' parts to build and update
  * their elements in Node: elements with children, attributes, data attributes, text,
- * classes, inline style, form state, listeners and scroll requests, and a stand-in for
- * local storage.
+ * classes, inline style, form state, listeners, focus and scroll requests, modal dialogs,
+ * and a stand-in for local storage.
  */
 
 // %% elements
@@ -47,9 +47,25 @@ export class FakeElement {
     this.children.push(...existing);
   }
 
+  after(...siblings) {
+    const parent = this.parentElement;
+    const index = parent.children.indexOf(this);
+    const following = parent.children.splice(index + 1);
+    parent.append(...siblings);
+    parent.children.push(...following);
+  }
+
   replaceChildren(...children) {
     this.children = [];
     this.append(...children);
+  }
+
+  insertBefore(child, reference) {
+    child.remove();
+    const index = reference === null ? this.children.length : this.children.indexOf(reference);
+    child.parentElement = this;
+    this.children.splice(index, 0, child);
+    return child;
   }
 
   remove() {
@@ -79,6 +95,21 @@ export class FakeElement {
     this.dispatch('click');
   }
 
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+
+  showModal() {
+    this.open = true;
+  }
+
+  close(returnValue = '') {
+    if (!this.open) return;
+    this.open = false;
+    this.returnValue = returnValue;
+    this.dispatch('close');
+  }
+
   scrollIntoView(options) {
     this.scrollRequests.push(options);
   }
@@ -102,6 +133,18 @@ export class FakeElement {
       found.push(...child.findAll(predicate));
     }
     return found;
+  }
+
+  /**
+   * @param {FakeElement} other Another element.
+   * @returns {boolean} Whether both have the same tag, classes, text, data and other
+   *   attributes, style, image source and equal children, as the DOM's `isEqualNode`.
+   */
+  isEqualNode(other) {
+    if (!other || other.tagName !== this.tagName) return false;
+    const own = (element) => JSON.stringify([element.className ?? '', element.textContent, element.dataset, [...element.attributes], element.style, element.src ?? null, element.alt ?? null, element.open ?? null, element.hidden]);
+    if (own(this) !== own(other) || this.children.length !== other.children.length) return false;
+    return this.children.every((child, index) => child.isEqualNode(other.children[index]));
   }
 
   /**
@@ -165,6 +208,7 @@ export class FakeDocument {
     this.head = new FakeElement('head', this);
     this.body = new FakeElement('body', this);
     this.documentElement.append(this.head, this.body);
+    this.activeElement = this.body;
     this.listeners = new Map();
   }
 

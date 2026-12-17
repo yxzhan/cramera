@@ -175,6 +175,10 @@ def test_the_relay_reads_what_the_page_reads_and_nothing_else():
         LiveRoute.PERCEPTION_IMAGE,
         LiveRoute.MARKERS,
         LiveRoute.MARKER_TOPICS,
+        LiveRoute.OBJECTS,
+        LiveRoute.CAPTURED_OBJECTS,
+        LiveRoute.ROBOTS,
+        LiveRoute.SURFACES,
         LiveRoute.COLLISION_CHECKS,
     }
 
@@ -316,7 +320,7 @@ def test_a_forwarded_page_reads_the_run_through_the_relay(catalog, locations, re
     assert json.loads(answer.body)["route"] == LiveRoute.STATE
 
 
-@pytest.mark.parametrize("route", [LiveRoute.QUERY, LiveRoute.MOVE])
+@pytest.mark.parametrize("route", [LiveRoute.QUERY, LiveRoute.QUESTION])
 def test_this_machine_makes_no_other_change_through_the_relay(
     catalog, locations, relay, route
 ):

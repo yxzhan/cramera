@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 
+import { PartKey, RobotKey, SceneKey } from '../protocol.js';
 import { ownBounds } from './scene-picking.js';
 
 /**
@@ -34,6 +35,24 @@ export function highlightedParts(content, keys) {
     if (key !== undefined && wanted.has(key)) parts.push(object);
   });
   return parts;
+}
+
+/**
+ * @param {Object|null} description The shown scene's description, or null.
+ * @param {Array<string>} keys Link names, free-object keys and the names of the robot's
+ *   annotated parts, such as an arm an answer names.
+ * @returns {Array<string>} The keys with each part's name replaced by the links it alone
+ *   names.
+ */
+export function partLinks(description, keys) {
+  const annotations = description?.[SceneKey.ROBOT]?.[RobotKey.PART_ANNOTATIONS] ?? [];
+  const owners = new Map();
+  for (const part of annotations) for (const link of part[PartKey.LINKS] ?? []) owners.set(link, (owners.get(link) ?? 0) + 1);
+  // a link several parts name, such as the table both of a robot's arms are mounted on,
+  // belongs to the robot's body rather than to one of them
+  const own = (part) => (part[PartKey.LINKS] ?? []).filter((link) => owners.get(link) === 1);
+  const parts = new Map(annotations.map((part) => [part[PartKey.NAME], own(part)]));
+  return [...new Set(keys.flatMap((key) => parts.get(key) ?? [key]))];
 }
 
 /**

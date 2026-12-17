@@ -4,8 +4,8 @@
  * robot's model, name and start pose, and adding and removing robots.
  */
 
-import { IndexEntryKey, PlanBuilderCatalogKey, PlanKey, PlannedRobotKey, RobotModelKey, UrdfFolderKey } from '../../../protocol.js';
-import { Elements, PlanAction } from './elements.js';
+import { IndexEntryKey, PlanBuilderCatalogKey, PlanKey, PlannedRobotKey, RobotModelKey, RobotProfileKey, SceneBuilderName, UrdfFolderKey } from '../../../protocol.js';
+import { Elements, KeyedChildren, PlanAction, PoseAxis } from './elements.js';
 import { PlanPose } from './poses.js';
 
 /**
@@ -17,6 +17,14 @@ export const EMPTY_FLOOR = Object.freeze({ value: '', label: 'Empty floor' });
  * The hint in the path field of a URDF to load as an environment.
  */
 export const URDF_PLACEHOLDER = '/path/to/world.urdf';
+
+/**
+ * What the buttons loading a URDF as the environment do, shown as their tooltips.
+ */
+export const UrdfButtonTitle = Object.freeze({
+  LOAD: 'Load the URDF or xacro file whose path is typed in the field.',
+  BROWSE: 'Pick a URDF or xacro file of this machine; it loads as soon as it is picked.',
+});
 
 /**
  * Keeps a path's leading slash in front when the picker cuts it on the left.
@@ -33,13 +41,16 @@ export const EMPTY_FOLDER = 'No folders or URDF files here.';
  */
 export const EnvironmentNote = Object.freeze({
   EMPTY_FLOOR: 'The robots start on an empty floor.',
-  NONE_OFFERED:
-    'No environment is offered yet. An environment is a scene without a robot, such as one made in the Scene Builder, imported from a USD stage or loaded from a URDF below; the robots start on an empty floor until one is there.',
+  NONE_OFFERED: 'No environment yet: make one in the Scene Builder or load a URDF below.',
+  /** Where the product's top bar does not link the Scene Builder. */
+  NONE_OFFERED_HERE: 'No environment yet: load a URDF below.',
+  /** Where the robot profile names no environment: its robot's model brings what it works at. */
+  ROBOT_SURROUNDINGS: 'This robot needs no environment of its own: what it works at is part of its model. A URDF below adds one.',
   /**
    * @param {string} label The environment's name for people.
    * @returns {string} What the section says about a chosen environment.
    */
-  chosen: (label) => `The robots start in ${label}; place them and the objects in the 3D view.`,
+  chosen: (label) => `Place the robots and objects in ${label} in the 3D view.`,
 });
 
 // %% environment
@@ -102,8 +113,9 @@ export class EnvironmentView {
   /**
    * @param {Document} document The page's document.
    * @param {Object} editor The page: `state` (the `PlanState`), `edit(change)`,
-   *   `loadEnvironment(path)` and `listFolder(path)`, which answers a `UrdfFolder` or
-   *   null when the folder cannot be listed.
+   *   `loadEnvironment(path)`, `listFolder(path)`, which answers a `UrdfFolder` or
+   *   null when the folder cannot be listed, and `pageShown(identity)`, whether the top
+   *   bar links a page.
    */
   constructor(document, editor) {
     this.#editor = editor;
@@ -119,9 +131,11 @@ export class EnvironmentView {
       const path = this.path.value.trim();
       if (path) this.#editor.loadEnvironment(path);
     });
+    load.title = UrdfButtonTitle.LOAD;
     const browse = elements.button('Browse…', PlanAction.BROWSE_URDF, () => this.browse(null));
+    browse.title = UrdfButtonTitle.BROWSE;
     const row = elements.create('div', 'urdf-row');
-    row.append(this.path, browse, load);
+    row.append(this.path, load, browse);
     this.#folder = new Elements(document);
     this.picker = elements.create('div', 'urdf-picker');
     this.picker.hidden = true;
@@ -206,7 +220,11 @@ export class EnvironmentView {
    * @returns {string} What the choice means.
    */
   note(chosen) {
-    if (this.#choices.length === 1) return EnvironmentNote.NONE_OFFERED;
+    if (this.#choices.length === 1) {
+      const profile = this.#editor.state.catalog[PlanBuilderCatalogKey.PROFILE];
+      if (profile && !profile[RobotProfileKey.ENVIRONMENT]) return EnvironmentNote.ROBOT_SURROUNDINGS;
+      return this.#editor.pageShown(SceneBuilderName.PLUGIN) ? EnvironmentNote.NONE_OFFERED : EnvironmentNote.NONE_OFFERED_HERE;
+    }
     const choice = this.#choices.find((candidate) => candidate.value === chosen);
     return chosen && choice ? EnvironmentNote.chosen(choice.label) : EnvironmentNote.EMPTY_FLOOR;
   }
@@ -232,12 +250,38 @@ function joined(folder, name) {
 // %% robots
 
 /**
+ * The tags of the elements a person changes the robots with.
+ */
+const CONTROL_TAGS = Object.freeze(['BUTTON', 'INPUT', 'SELECT']);
+
+/**
+ * @param {HTMLElement} element An element.
+ * @returns {Array<HTMLElement>} The buttons, inputs and selects inside it, in order.
+ */
+function controlsIn(element) {
+  return [...element.children].flatMap((child) => (CONTROL_TAGS.includes(child.tagName) ? [child] : controlsIn(child)));
+}
+
+/**
  * What the robots section says while the plan has no robot.
  */
 export const RobotsNote = Object.freeze({
   NONE_OFFERED: 'The CRAM workspace offers no robot here.',
   NONE_ADDED: 'No robot yet; add one to compose its plan.',
 });
+
+/**
+ * What the entry of the robot whose plan is edited says about it.
+ */
+export const RobotTag = Object.freeze({
+  EDITING: 'editing its plan',
+  RUNNING: 'running its plan',
+});
+
+/**
+ * What the real robot's entry says of its pose, which the plan does not set.
+ */
+export const REAL_ROBOT_POSE = 'stands where the real robot is';
 
 export class RobotsView {
   /**
@@ -266,59 +310,106 @@ export class RobotsView {
 
   /**
    * @param {Document} document The page's document.
-   * @param {Object} editor The page: `state` (the `PlanState`), `edit(change)` and
-   *   `preferredModel()`, the robot model the person used last or null.
+   * @param {Object} editor The page: `state` (the `PlanState`), `edit(change)`,
+   *   `preferredModel()`, the robot model the person used last or null, and
+   *   `lockedByRun()`, why the robots may not be changed while a run goes or null, and
+   *   `realRobot(robot)`, whether a robot of the plan is the real robot the builder is
+   *   attached to.
    */
   constructor(document, editor) {
     this.#editor = editor;
     this.#shown = new Elements(document);
     this.element = this.#shown.create('div', 'robots');
+    this.#parts = new KeyedChildren(this.element, document);
   }
 
   /**
-   * Show the robots, which one's plan is edited, and the edited robot's settings.
+   * The view's parts: the robots, the edited robot's settings and adding a robot, each
+   * kept while it shows the same.
+   * @type {KeyedChildren}
+   */
+  #parts;
+
+  /**
+   * Show the robots, which one's plan is edited or runs, and the edited robot's
+   * settings; while a run goes, none of them can be changed.
    */
   render() {
-    const document = this.#shown.document;
-    this.#shown.dispose();
-    const elements = (this.#shown = new Elements(document));
     const state = this.#editor.state;
     const robot = state.activeRobot();
     const models = state.catalog[PlanBuilderCatalogKey.ROBOTS].map((model) => ({ value: model[RobotModelKey.NAME], label: model[RobotModelKey.LABEL] || model[RobotModelKey.NAME] }));
+    // a part is kept only for the same plan's robots, so its listeners act on what it shows
+    const robots = JSON.stringify(state.robots());
+    const locked = (build) => (elements) => this.#lock(build(elements), this.#editor.lockedByRun());
     if (models.length === 0) {
-      this.element.replaceChildren(elements.create('p', 'empty', RobotsNote.NONE_OFFERED));
+      this.#parts.show([{ key: 'none-offered', build: (elements) => elements.create('p', 'empty', RobotsNote.NONE_OFFERED) }]);
       return;
     }
-    const adding = this.#adding(elements, models, robot);
+    const adding = { key: `adding:${robots}`, build: locked((elements) => this.#adding(elements, models, robot)) };
     if (!robot) {
-      this.element.replaceChildren(elements.create('p', 'empty', RobotsNote.NONE_ADDED), adding);
+      this.#parts.show([{ key: 'none-added', build: (elements) => elements.create('p', 'empty', RobotsNote.NONE_ADDED) }, adding]);
       return;
     }
-    const identifier = robot[PlannedRobotKey.IDENTIFIER];
+    this.#parts.show([
+      { key: `list:${robots}`, build: locked((elements) => this.#list(elements, robot)) },
+      { key: `settings:${robots}`, build: locked((elements) => this.#settings(elements, robot, models)) },
+      adding,
+    ]);
+  }
+
+  /**
+   * @param {Elements} elements Make the list and own its listeners.
+   * @param {Object} robot The robot whose plan is edited.
+   * @returns {HTMLElement} The plan's robots, the edited one marked.
+   */
+  #list(elements, robot) {
     const list = elements.create('ul', 'robot-list');
-    list.append(...state.robots().map((entry) => this.#entry(elements, entry, entry === robot)));
-    const label = elements.input('text', PlanAction.ROBOT_LABEL, () => this.#editor.edit(() => state.setRobotLabel(identifier, label.value)));
+    list.append(...this.#editor.state.robots().map((entry) => this.#entry(elements, entry, entry === robot)));
+    return list;
+  }
+
+  /**
+   * @param {Elements} elements Make the settings and own their listeners.
+   * @param {Object} robot The robot whose plan is edited.
+   * @param {Array<{value: string, label: string}>} models The robot models on offer.
+   * @returns {HTMLElement} The robot's name, model and, unless it is the real robot,
+   *   where it starts and its removal.
+   */
+  #settings(elements, robot, models) {
+    const state = this.#editor.state;
+    const identifier = robot[PlannedRobotKey.IDENTIFIER];
+    const label = elements.input('text', PlanAction.ROBOT_LABEL, () => this.#editor.edit(() => this.#editor.state.setRobotLabel(identifier, label.value)));
     label.value = robot[PlannedRobotKey.LABEL];
-    const model = elements.select(PlanAction.ROBOT_MODEL, models, robot[PlannedRobotKey.MODEL], (value) => this.#editor.edit(() => state.setRobotModel(identifier, value)));
+    const model = elements.select(PlanAction.ROBOT_MODEL, models, robot[PlannedRobotKey.MODEL], (value) => this.#editor.edit(() => this.#editor.state.setRobotModel(identifier, value)));
     const pose = robot[PlannedRobotKey.POSE];
     const [x, y, z] = PlanPose.position(pose);
-    const place = (position, yaw) => this.#editor.edit(() => state.setRobotPose(identifier, PlanPose.of(...position, yaw)));
+    const place = (position, yaw) => this.#editor.edit(() => this.#editor.state.setRobotPose(identifier, PlanPose.of(...position, yaw)));
     const row = elements.create('div', 'pose-row');
     row.append(
-      elements.number('x', x, PlanAction.POSE, (value) => place([value, y, z], PlanPose.yaw(pose))),
-      elements.number('y', y, PlanAction.POSE, (value) => place([x, value, z], PlanPose.yaw(pose))),
-      elements.number('yaw°', PlanPose.degrees(PlanPose.yaw(pose)), PlanAction.POSE, (value) => place([x, y, z], PlanPose.radians(value))),
+      elements.number(PoseAxis.X, x, PlanAction.POSE, (value) => place([value, y, z], PlanPose.yaw(pose))),
+      elements.number(PoseAxis.Y, y, PlanAction.POSE, (value) => place([x, value, z], PlanPose.yaw(pose))),
+      elements.number(PoseAxis.YAW, PlanPose.degrees(PlanPose.yaw(pose)), PlanAction.POSE, (value) => place([x, y, z], PlanPose.radians(value))),
     );
-    const remove = elements.button(`Remove ${robot[PlannedRobotKey.LABEL]}`, PlanAction.REMOVE_ROBOT, () => this.#editor.edit(() => state.removeRobot(identifier)));
     const settings = elements.create('div', 'robot-settings');
-    settings.append(
-      elements.create('h3', '', `Settings of ${robot[PlannedRobotKey.LABEL]}`),
-      elements.label('name', label),
-      elements.label('model', model),
-      elements.label('starts at', row),
-      remove,
-    );
-    this.element.replaceChildren(list, settings, adding);
+    settings.append(elements.create('h3', '', `Settings of ${robot[PlannedRobotKey.LABEL]}`), elements.label('name', label), elements.label('model', model));
+    // the real robot stands where it is: neither its pose nor its presence is the plan's to change
+    if (!this.#editor.realRobot(robot)) settings.append(elements.label('starts at', row), elements.button(`Remove ${robot[PlannedRobotKey.LABEL]}`, PlanAction.REMOVE_ROBOT, () => this.#editor.edit(() => this.#editor.state.removeRobot(identifier))));
+    return settings;
+  }
+
+  /**
+   * Disable every control of a part while a run goes.
+   * @param {HTMLElement} part A part of the view.
+   * @param {string|null} reason Why the robots may not be changed, or null when they may.
+   * @returns {HTMLElement} The part.
+   */
+  #lock(part, reason) {
+    if (reason === null) return part;
+    for (const control of controlsIn(part)) {
+      control.disabled = true;
+      control.title = reason;
+    }
+    return part;
   }
 
   /**
@@ -338,7 +429,7 @@ export class RobotsView {
     const row = elements.create('div', 'button-row');
     row.append(
       addedModel,
-      elements.button('Add', PlanAction.ADD_ROBOT, () => this.#editor.edit(() => state.addRobot(addedModel.value))),
+      elements.button('Add', PlanAction.ADD_ROBOT, () => this.#editor.edit(() => this.#editor.state.addRobot(addedModel.value))),
     );
     return elements.label('add a robot', row, 'robot-adding');
   }
@@ -358,9 +449,10 @@ export class RobotsView {
     const steps = robot[PlannedRobotKey.STEPS].length;
     const head = elements.create('span', 'robot-head');
     head.append(elements.create('strong', '', robot[PlannedRobotKey.LABEL]), elements.create('span', 'badge', this.#editor.state.modelLabel(robot[PlannedRobotKey.MODEL])));
-    const facts = `${steps} ${steps === 1 ? 'step' : 'steps'} · starts at ${RobotsView.metres(x)}, ${RobotsView.metres(y)} m`;
+    const where = this.#editor.realRobot(robot) ? REAL_ROBOT_POSE : `starts at ${RobotsView.metres(x)}, ${RobotsView.metres(y)} m`;
+    const facts = `${steps} ${steps === 1 ? 'step' : 'steps'} · ${where}`;
     button.append(head, elements.create('span', 'robot-facts', facts));
-    if (edited) button.append(elements.create('span', 'robot-editing', 'editing its plan'));
+    if (edited) button.append(elements.create('span', 'robot-editing', this.#editor.lockedByRun() === null ? RobotTag.EDITING : RobotTag.RUNNING));
     const item = elements.create('li');
     item.append(button);
     return item;
@@ -378,6 +470,7 @@ export class RobotsView {
    * Remove every listener.
    */
   dispose() {
+    this.#parts.dispose();
     this.#shown.dispose();
   }
 }

@@ -207,6 +207,12 @@ button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 
 .topbar-actions { display: flex; align-items: center; gap: 14px; }
 
+/* the slots a plugin's header module fills: after the logo, and before the theme switch */
+.topbar-slot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.topbar-slot:empty { display: none; }
+.topbar-slot-start { margin-left: 8px; }
+.topbar-slot-start + .page-tabs { margin-left: 12px; }
+
 .version { color: var(--text-faint); text-decoration: none; font: 11px var(--mono); white-space: nowrap; }
 .version:hover { color: var(--text-muted); }
 
@@ -290,10 +296,21 @@ body.scene-page { display: flex; flex-direction: column; overflow: hidden; backg
 .scene-card { min-height: 0; }
 .scene-card > .card-head { border-bottom: none; padding-bottom: 12px; }
 
+/* the next steps plugins offer, such as building a plan */
+.scene-actions { display: flex; gap: 8px; margin-left: auto; }
+.scene-actions:empty { display: none; }
+.scene-actions .next-step {
+  display: inline-flex; align-items: center; padding: 8px 16px; border-radius: var(--radius);
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text);
+  font-size: 14px; font-weight: 650; text-decoration: none; white-space: nowrap;
+}
+.scene-actions .next-step:hover { filter: brightness(1.08); }
+.scene-actions .next-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* %% scene picker */
 
 .scene-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; }
-.scene-picker[hidden] { display: none; }
+.scene-picker[hidden], .scene-picker.beside-offered-world { display: none; }
 .picker { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12.5px; color: var(--text-muted); }
 .picker > span::after { content: ":"; }
 .picker select { width: 100%; font-size: 12.5px; }
@@ -529,8 +546,26 @@ body.scene-page { display: flex; flex-direction: column; overflow: hidden; backg
 .query-slot .fold-button { margin-left: auto; background: none; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); font: inherit; font-size: 14px; line-height: 1; padding: 4px 8px; cursor: pointer; }
 .query-slot .fold-button:hover { color: var(--text); border-color: var(--accent); }
 
+/* %% knowledge: the questions docked above, then one view at a time behind a switch */
+
+.knowledge-panel:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
+.knowledge-dock[hidden] { display: none; }
+.knowledge-dock .query-slot { flex: none; box-shadow: none; margin: 0; }
+.knowledge-dock .query-slot > .slot-body { max-height: 46vh; }
+.knowledge-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.knowledge-switch button { font-size: 12.5px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-sunken); color: var(--text-muted); }
+.knowledge-switch button:hover { color: var(--text); border-color: var(--accent); }
+.knowledge-switch button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.knowledge-view { flex: 1 0 auto; min-height: 380px; display: flex; flex-direction: column; min-width: 0; }
+.knowledge-view[hidden] { display: none; }
+.knowledge-view .ontology-bar { margin: 0 0 6px; font-size: 12.5px; color: var(--text-muted); }
+.knowledge-view .ontology-bar a { color: var(--accent); }
+.knowledge-view .ontology-frame { flex: 1; width: 100%; min-height: 420px; border: 1px solid var(--border); border-radius: 8px; background: #ffffff; }
+.knowledge-note { margin: 0 0 6px; font-size: 13px; color: var(--text); line-height: 1.45; }
+
 /* %% details */
 
+.details-hint { margin: 0 0 14px; font-size: 13px; color: var(--text-muted); }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
 .facts dt { color: var(--text-muted); }
 .facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
@@ -761,12 +796,16 @@ body.scene-page { display: flex; flex-direction: column; overflow: hidden; backg
   .page-tabs { order: 3; width: 100%; margin: 0; flex-wrap: nowrap; overflow-x: auto; }
   .page-tabs a { padding: 6px 10px; }
   .topbar-actions { margin-left: auto; }
+  .topbar-slot-start { margin-left: 0; }
+  .topbar-slot-start + .page-tabs { margin-left: 0; }
   .version { display: none; }
   .split { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
   .split-divider { display: none; }
   .stage { flex: none; height: 56vh; min-height: 300px; }
   .layers { width: min(200px, calc(100% - 28px)); max-height: calc(100% - 50px); }
   .tabs-slot { min-height: 420px; }
+  .column[data-query-slot="docked"] .tabs-slot { min-height: 85vh; }
+  .knowledge-dock .query-slot > .slot-body { max-height: none; }
   .query-slot { flex: 0 0 auto; }
   .row-divider { display: none; }
   .workflow-buttons { flex-wrap: wrap; }

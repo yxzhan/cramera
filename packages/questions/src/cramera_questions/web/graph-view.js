@@ -1,10 +1,13 @@
 /**
  * A graph view drawn as SVG: edges, nodes coloured by their legend group, labels, a
- * legend, and the details of the node a person clicks. Dragging pans, the wheel zooms.
+ * legend beside the drawing, and the details of the node a person clicks. Dragging
+ * pans, the wheel zooms. Labels leave out the namespace all namespaced nodes share; a
+ * label that would overlap another is left out until the graph is zoomed in, the node
+ * is hovered or it is chosen.
  */
 
 import { GraphDetailKey, GraphEdgeKey, GraphNodeKey, GraphViewKey, LegendEntryKey } from '../../protocol.js';
-import { placeNodes } from './graph-layout.js';
+import { LabelSize, labelWidth, placeNodes } from './graph-layout.js';
 
 /**
  * The SVG namespace.
@@ -28,6 +31,16 @@ const Size = Object.freeze({ NODE: 9, MARGIN: 40, EDGE: 1.2 });
 const ASSUMED_WIDTH = 700;
 
 /**
+ * What separates a namespace from the name inside it, as in `robot_1/base_link`.
+ */
+const NAMESPACE_SEPARATOR = '/';
+
+/**
+ * The classes a node's mark and label carry besides the mark's colour.
+ */
+const NodeClass = Object.freeze({ NODE: 'graph-node', SELECTED: 'selected', CROWDED: 'crowded' });
+
+/**
  * How much one wheel step zooms.
  */
 const ZOOM_STEP = 1.1;
@@ -46,6 +59,21 @@ const CONTROLS = Object.freeze({
   ZOOM_OUT: { TEXT: '−', LABEL: 'Zoom out' },
   FIT: { TEXT: '⤡', LABEL: 'Fit the graph' },
 });
+
+// %% labels
+
+/**
+ * @param {Array<string>} labels The labels of a graph's nodes.
+ * @returns {Array<string>} The labels as drawn: when at least two are namespaced and
+ *   all namespaced ones share one namespace, such as a robot's `robot_1/`, without it;
+ *   otherwise, and for a label that would be left empty, as given.
+ */
+export function shownLabels(labels) {
+  const namespaces = labels.filter((label) => label.includes(NAMESPACE_SEPARATOR)).map((label) => label.slice(0, label.indexOf(NAMESPACE_SEPARATOR) + 1));
+  if (namespaces.length < 2 || new Set(namespaces).size !== 1) return labels;
+  const [shared] = namespaces;
+  return labels.map((label) => (label.startsWith(shared) && label.length > shared.length ? label.slice(shared.length) : label));
+}
 
 // %% view
 
@@ -93,11 +121,17 @@ export class GraphView {
   #places = [];
 
   /**
-   * The drawn nodes with where they are, so they keep their size on screen at every
-   * zoom.
-   * @type {Array<{mark: SVGGElement, place: {x: number, y: number}}>}
+   * The drawn nodes with where they are, their label and their colour's class, so they
+   * keep their size on screen at every zoom and their labels do not overlap.
+   * @type {Array<{mark: SVGGElement, label: SVGTextElement, place: {x: number, y: number}, series: string}>}
    */
   #marks = [];
+
+  /**
+   * The chosen node's drawing, or null.
+   * @type {{mark: SVGGElement, series: string}|null}
+   */
+  #selected = null;
 
   /**
    * The drawn edges.
@@ -133,7 +167,9 @@ export class GraphView {
     const document = this.element.ownerDocument;
     const nodes = view[GraphViewKey.NODES] ?? [];
     const groups = (view[GraphViewKey.LEGEND] ?? []).map((entry) => entry[LegendEntryKey.GROUP]);
-    const placements = placeNodes(view);
+    const texts = shownLabels(nodes.map((node) => node[GraphNodeKey.LABEL] ?? ''));
+    const labels = new Map(nodes.map((node, position) => [node[GraphNodeKey.IDENTIFIER], texts[position]]));
+    const placements = placeNodes(view, labels);
     const edges = document.createElementNS(SVG, 'g');
     for (const edge of view[GraphViewKey.EDGES] ?? []) {
       const from = placements.get(edge[GraphEdgeKey.SOURCE]);
@@ -149,26 +185,30 @@ export class GraphView {
     }
     const marks = document.createElementNS(SVG, 'g');
     this.#marks = [];
+    this.#selected = null;
     this.#edges = edges;
     for (const node of nodes) {
       const place = placements.get(node[GraphNodeKey.IDENTIFIER]);
+      const series = `series-${groups.indexOf(node[GraphNodeKey.GROUP]) % PALETTE_SIZE}`;
       const mark = document.createElementNS(SVG, 'g');
-      mark.setAttribute('class', `graph-node series-${groups.indexOf(node[GraphNodeKey.GROUP]) % PALETTE_SIZE}`);
+      mark.setAttribute('class', `${NodeClass.NODE} ${series}`);
       mark.setAttribute('transform', `translate(${place.x} ${place.y})`);
       const circle = document.createElementNS(SVG, 'circle');
       circle.setAttribute('r', Size.NODE);
       const label = document.createElementNS(SVG, 'text');
       label.setAttribute('y', Size.NODE * 2.2);
-      label.textContent = node[GraphNodeKey.LABEL];
+      label.textContent = labels.get(node[GraphNodeKey.IDENTIFIER]);
       const title = document.createElementNS(SVG, 'title');
       title.textContent = node[GraphNodeKey.TITLE] ?? node[GraphNodeKey.LABEL];
       mark.append(circle, label, title);
+      const drawn = { mark, label, place, series };
       mark.addEventListener('click', () => {
+        this.#select(drawn);
         this.#showDetails(view, node[GraphNodeKey.IDENTIFIER]);
         this.#onSelect(node[GraphNodeKey.IDENTIFIER]);
       });
       marks.append(mark);
-      this.#marks.push({ mark, place });
+      this.#marks.push(drawn);
     }
     this.#drawing.replaceChildren(edges, marks);
     this.#places = [...placements.values()];
@@ -184,14 +224,12 @@ export class GraphView {
   clear() {
     this.#drawing.replaceChildren();
     this.#marks = [];
+    this.#selected = null;
     this.#edges = null;
     this.#legend.replaceChildren();
     this.#details.replaceChildren();
   }
 
-  /**
-   * @param {Array<{x: number, y: number}>} places Every node's place.
-   */
   /**
    * @param {Document} document The page.
    * @returns {HTMLElement} The fullscreen, zoom and fit buttons.
@@ -227,6 +265,10 @@ export class GraphView {
     this.#applyBox();
   }
 
+  /**
+   * Frame every node.
+   * @param {Array<{x: number, y: number}>} places Every node's place.
+   */
   #fit(places) {
     const xs = places.map((place) => place.x);
     const ys = places.map((place) => place.y);
@@ -244,6 +286,35 @@ export class GraphView {
     const scale = Math.max(1, this.#box[2] / (this.#drawing.clientWidth || ASSUMED_WIDTH));
     for (const { mark, place } of this.#marks) mark.setAttribute('transform', `translate(${place.x} ${place.y}) scale(${scale})`);
     this.#edges?.setAttribute('stroke-width', String(Size.EDGE * scale));
+    this.#leaveOutCrowdedLabels(scale);
+  }
+
+  /**
+   * Leave out every label that would overlap one drawn before it, in the order of the
+   * nodes, so the labels shown stay readable; the left-out ones show on hovering their
+   * node or choosing it.
+   * @param {number} scale How much the marks are enlarged to keep their size on screen.
+   */
+  #leaveOutCrowdedLabels(scale) {
+    const shown = [];
+    for (const { label, place } of this.#marks) {
+      const width = (labelWidth(label.textContent) + LabelSize.GAP) * scale;
+      const height = LabelSize.LINE * scale;
+      const box = { left: place.x - width / 2, right: place.x + width / 2, top: place.y + Size.NODE * scale, bottom: place.y + Size.NODE * scale + height };
+      const crowded = shown.some((other) => box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom);
+      label.setAttribute('class', crowded ? NodeClass.CROWDED : '');
+      if (!crowded) shown.push(box);
+    }
+  }
+
+  /**
+   * Mark a node as chosen, so its label shows even where the graph is crowded.
+   * @param {{mark: SVGGElement, series: string}} drawn The chosen node's mark.
+   */
+  #select(drawn) {
+    if (this.#selected) this.#selected.mark.setAttribute('class', `${NodeClass.NODE} ${this.#selected.series}`);
+    drawn.mark.setAttribute('class', `${NodeClass.NODE} ${drawn.series} ${NodeClass.SELECTED}`);
+    this.#selected = drawn;
   }
 
   /**

@@ -16,7 +16,7 @@ export class FakeFetch {
   }
 
   async answer(url, options) {
-    this.requests.push({ url, method: options.method, body: options.body === undefined ? undefined : JSON.parse(options.body) });
+    this.requests.push({ url, method: options.method, body: typeof options.body === 'string' ? JSON.parse(options.body) : options.body, headers: options.headers });
     const answer = this.answers[url];
     if (answer === undefined) return new FakeResponse(404, { error: `no answer for ${url}` }, 'Not Found');
     if (answer instanceof FakeRefusal) return new FakeResponse(answer.status, answer.body, answer.statusText);

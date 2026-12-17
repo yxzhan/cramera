@@ -83,6 +83,13 @@ export class PanelHost {
   #shown = null;
 
   /**
+   * The identities of the panels that get a tab, in tab order, or null for every
+   * panel, in the order added.
+   * @type {Array<string>|null}
+   */
+  #tabbedOnly = null;
+
+  /**
    * @param {HTMLElement} root The side element.
    */
   constructor(root) {
@@ -102,7 +109,8 @@ export class PanelHost {
    */
   add(panel, tabbed = true) {
     if (this.#panels.has(panel.identifier)) throw new DuplicatePanel(panel.identifier);
-    const tab = tabbed ? this.#root.ownerDocument.createElement('button') : null;
+    const named = this.#tabbedOnly === null || this.#tabbedOnly.includes(panel.identifier);
+    const tab = tabbed && named ? this.#root.ownerDocument.createElement('button') : null;
     if (tab) {
       tab.textContent = panel.title;
       tab.setAttribute('role', 'tab');
@@ -113,7 +121,34 @@ export class PanelHost {
     panel.element.setAttribute('role', 'tabpanel');
     this.#root.append(panel.element);
     this.#panels.set(panel.identifier, { panel, tab });
-    this.show(this.#shown ?? (tabbed ? panel.identifier : null));
+    if (this.#tabbedOnly !== null) this.#tabs.replaceChildren(...this.#tabbedOnly.map((name) => this.#panels.get(name)?.tab).filter(Boolean));
+    this.show(this.#shown ?? (tab ? panel.identifier : null));
+  }
+
+  /**
+   * Give only the named panels a tab, in the named order, as a product built on the
+   * viewer chooses; the others are shown only when asked for by their identity. Called
+   * before the panels are added.
+   * @param {Array<string>|null} identities The panels that get a tab, or null for every
+   *   panel.
+   */
+  limitTabs(identities) {
+    this.#tabbedOnly = identities;
+  }
+
+  /**
+   * Show the panel of the first tab.
+   */
+  showFirst() {
+    const first = this.#tabbedOnly === null ? [...this.#panels.keys()] : this.#tabbedOnly;
+    this.show(first.find((name) => this.tabbed(name)) ?? null);
+  }
+
+  /**
+   * @param {SidePanel} panel A panel that gets a tab, as {@link add} gives one.
+   */
+  addTab(panel) {
+    this.add(panel, true);
   }
 
   /**
@@ -189,6 +224,14 @@ export class UntabbedPanels {
    */
   add(panel) {
     this.#host.add(panel, false);
+  }
+
+  /**
+   * @param {SidePanel} panel A panel of the plugin's own that is no page of the top
+   *   bar, such as one about the shown scene, and so gets a tab.
+   */
+  addTab(panel) {
+    this.#host.add(panel, true);
   }
 
   /**

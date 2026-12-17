@@ -2,7 +2,7 @@
  * A live publisher's routes as the browser calls them.
  */
 
-import { LiveParameter, LiveRoute } from '../protocol.js';
+import { LiveParameter, LiveRoute, TopicPrefix } from '../protocol.js';
 import { ViewerApi } from '../core/viewer-api.js';
 
 /**
@@ -31,6 +31,20 @@ export function readAddressOf(address, relay) {
   const publisher = new URL(address);
   const relayed = LOOPBACK_HOSTS.has(publisher.hostname) && publisher.port === new URL(DEFAULT_LIVE_ADDRESS).port;
   return relayed ? relay : address;
+}
+
+/**
+ * @param {string} address A publisher's address.
+ * @param {string} relay The viewer's relay of the default publisher.
+ * @param {string|null} offered The prefix of the publisher's topics a plugin that
+ *   offered its world named, or null.
+ * @returns {string|null} The prefix of the publisher's topics in the viewer's update
+ *   stream: the one offered, `TopicPrefix.LIVE` for the default publisher, which the
+ *   viewer relays, and null for another publisher, which the page polls.
+ */
+export function topicPrefixOf(address, relay, offered = null) {
+  if (offered !== null) return offered;
+  return readAddressOf(address, relay) === relay ? TopicPrefix.LIVE : null;
 }
 
 // %% client

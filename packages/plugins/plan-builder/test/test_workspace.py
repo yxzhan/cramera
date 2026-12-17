@@ -4,13 +4,14 @@ Finding out whether the CRAM workspace is importable, and what a workspace serve
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 
 import pytest
-from typing_extensions import Dict
 
+from cramera.cram_imports import CramImports
 from cramera.exceptions import FileNotInDirectory, PathOutsideDirectory
 from cramera_plan_builder.exceptions import CramUnavailable
 from cramera_plan_builder.workspace import (
@@ -22,12 +23,13 @@ from cramera_plan_builder.workspace import (
 )
 from cramera_protocol.plan_builder import ActionCatalog
 
-from .dataset.given_workspace import DATASET, ROBOT_MESH, GivenWorkspace
-
-LIBRARY = DATASET / "object_library"
-"""
-The test object library.
-"""
+from .dataset.given_workspace import (
+    DATASET,
+    LIBRARY,
+    ROBOT_MESH,
+    GivenWorkspace,
+    LibraryWorkspace,
+)
 
 
 def finder_without(*absent: CramModule):
@@ -39,6 +41,24 @@ def finder_without(*absent: CramModule):
     return lambda name: (
         None if name in missing else ModuleSpec(name, loader=None, origin=f"{name}.py")
     )
+
+
+def another_thread_may_import_cram() -> bool:
+    """
+    :return: Whether a thread other than the caller could import CRAM right now.
+    """
+    answers = []
+
+    def probe() -> None:
+        acquired = CramImports().lock.acquire(blocking=False)
+        if acquired:
+            CramImports().lock.release()
+        answers.append(acquired)
+
+    probing = threading.Thread(target=probe)
+    probing.start()
+    probing.join()
+    return answers[0]
 
 
 # %% modules
@@ -56,6 +76,21 @@ def test_a_directory_sharing_a_modules_name_is_not_the_module():
     assert modules.missing() == [module.value for module in CramModule]
 
 
+def test_a_namespace_package_of_bare_directories_is_not_the_module(tmp_path: Path):
+    bare = tmp_path / "checkout" / "krrood"
+    bare.mkdir(parents=True)
+    (bare / "conftest.py").write_text("")
+
+    def namespace(name: str) -> ModuleSpec:
+        spec = ModuleSpec(name, loader=None, origin=None, is_package=True)
+        spec.submodule_search_locations = [str(bare)]
+        return spec
+
+    assert CramModules(finder=namespace).missing() == [
+        module.value for module in CramModule
+    ]
+
+
 def test_without_a_module_the_loader_answers_the_missing_workspace():
     loader = WorkspaceLoader(
         modules=CramModules(finder=finder_without(CramModule.KRROOD))
@@ -63,6 +98,25 @@ def test_without_a_module_the_loader_answers_the_missing_workspace():
     workspace = loader.workspace()
     assert workspace == MissingWorkspace([CramModule.KRROOD.value])
     assert loader.workspace() is workspace
+
+
+def test_a_preloaded_workspace_is_read_beside_the_caller_and_kept():
+    loader = WorkspaceLoader(
+        modules=CramModules(finder=finder_without(CramModule.KRROOD))
+    )
+    loader.preload().join()
+    assert loader.loaded == MissingWorkspace([CramModule.KRROOD.value])
+    assert loader.workspace() is loader.loaded
+
+
+def test_the_preload_keeps_every_other_cram_import_waiting_while_it_reads():
+    free_while_reading = []
+
+    def finder(name: str) -> None:
+        free_while_reading.append(another_thread_may_import_cram())
+
+    WorkspaceLoader(modules=CramModules(finder=finder)).preload().join()
+    assert free_while_reading and not any(free_while_reading)
 
 
 # %% the missing workspace
@@ -104,16 +158,6 @@ def test_an_installed_workspace_names_nothing_missing(given_workspace):
 
 
 # %% object libraries
-
-
-@dataclass(frozen=True)
-class LibraryWorkspace(GivenWorkspace):
-    """
-    The test workspace with the test object library beside its meshes.
-    """
-
-    def object_roots(self) -> Dict[str, Path]:
-        return {LIBRARY.name: LIBRARY}
 
 
 @pytest.mark.parametrize(

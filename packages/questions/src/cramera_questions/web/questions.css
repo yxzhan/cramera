@@ -23,6 +23,12 @@
 .ask { display: flex; gap: 6px; }
 .ask input { flex: 1; min-width: 0; padding: 5px 10px; font-size: 12.5px; color: var(--text); background: var(--control); border: 1px solid var(--control-border); border-radius: var(--radius); }
 .ask select { max-width: 40%; font-size: 12px; }
+/* narrow: the question takes its own line, the scope and Ask the next */
+@media (max-width: 560px) {
+  .ask { flex-wrap: wrap; }
+  .ask input { flex: 1 1 100%; }
+  .ask select { flex: 1; max-width: none; }
+}
 .ask input:disabled { cursor: not-allowed; }
 
 .console-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; }
@@ -38,7 +44,7 @@
   border-left: 3px solid var(--accent);
   border-radius: var(--radius);
 }
-.question.hint { font-size: 14px; font-style: italic; color: var(--text-faint); }
+.question[hidden] { display: none; }
 .recorded-note { margin: 10px 0 0; padding: 8px 11px; font-size: 12px; line-height: 1.5; color: var(--warning); background: rgb(255 182 72 / 0.08); border: 1px solid rgb(255 182 72 / 0.35); border-radius: var(--radius); }
 .recorded-note[hidden] { display: none; }
 
@@ -52,6 +58,8 @@
 .answer .count { margin: 4px 0; color: var(--text-muted); font-size: 12px; }
 .answer .error { margin: 0; color: var(--danger); font: 12px var(--mono); white-space: pre-wrap; }
 .answer table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--surface); border: 1px solid var(--border); }
+.answer tr.pickable { cursor: pointer; }
+.answer tr.pickable:hover td { background: var(--accent-soft); }
 .answer th { padding: 7px 12px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-faint); text-align: left; border-bottom: 1px solid var(--border-strong); }
 .answer td { padding: 7px 12px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .answer td button { padding: 4px 10px; font-size: 11.5px; font-weight: 700; color: #8fdcff; background: rgb(53 167 255 / 0.14); border-color: #35a7ff; }
@@ -73,7 +81,12 @@
 .graph-node { cursor: pointer; }
 .graph-node circle { stroke: var(--surface-raised); stroke-width: 2; }
 .graph-node text { font: 10px var(--font); fill: var(--text); text-anchor: middle; pointer-events: none; }
-.graph .legend { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 9px 11px; list-style: none; font-size: 11px; color: var(--text-muted); background: var(--overlay); border: 1px solid var(--border-strong); border-radius: var(--radius); }
+/* a label that would overlap another shows only while its node is hovered or chosen */
+.graph-node text.crowded { display: none; }
+.graph-node:hover text.crowded, .graph-node.selected text.crowded { display: inline; paint-order: stroke; stroke: var(--page); stroke-width: 3px; }
+.graph-node.selected circle { stroke: var(--text); }
+/* the legend is a row below the drawing, so it never covers a node */
+.graph .legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin: 0; padding: 8px 14px; list-style: none; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border); }
 .graph .legend:empty { display: none; }
 .graph .legend li::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 8px; vertical-align: -1px; background: var(--series-color); }
 .graph-details { padding: 0 14px; }

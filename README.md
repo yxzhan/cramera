@@ -306,7 +306,7 @@ cramera-record-classes ~/.cramera/scenes --scene my_recording
 
 | Command | What it does |
 | --- | --- |
-| `cramera` | Serve the viewer. `--lan` serves the network too (see [Watch from a phone](#watch-from-a-phone)), `--public-origin ORIGIN` a password-checking proxy (see [Serve behind a proxy](#serve-behind-a-proxy)). `--logo FILE` (or `CRAMERA_LOGO`) shows another `.png`, `.svg` or `.jpg` instead of the AICOR logo in every page's top bar, `--logo-text TEXT` says what it shows. |
+| `cramera` | Serve the viewer. `--lan` serves the network too (see [Watch from a phone](#watch-from-a-phone)), `--public-origin ORIGIN` a password-checking proxy (see [Serve behind a proxy](#serve-behind-a-proxy)). `--logo FILE` (or `CRAMERA_LOGO`) shows another `.png`, `.svg` or `.jpg` instead of the AICOR logo in every page's top bar, `--logo-text TEXT` says what it shows. `CRAMERA_DEPLOYMENT` names the build of the deployment the viewer runs in, such as the AICOR platform's, shown after the version in the top bar. `CRAMERA_NAVIGATION` names the pages the top bar links, such as `scene,plan-builder` (see [docs/plugins.md](docs/plugins.md)); the others stay reachable by their address. `CRAMERA_SCENE_PANELS` names the scene page's side panels that get a tab, such as `robot,knowledge,scene-graph,details`. |
 | `cramera connect USER@SERVER` | Open a viewer that runs on another machine, or with `--container NAME` in a container there, in this machine's browser through `ssh` (see [Watch a remote server or container](#watch-a-remote-server-or-container)). |
 | `cramera-shot URL OUT.png` | Take a screenshot in headless Chrome (`--browser chrome`, needs `chromedriver`) or Firefox (`--browser firefox`, needs `geckodriver`) once the page reports its scene as shown; exits 1 when it fails. A snap `geckodriver` that a run cannot stop, because the snap's AppArmor profile refuses its signals, is left running and remembered in `~/.cache/cramera/`, and later runs use it instead of starting another; `--driver-port PORT` uses the driver listening on that port and leaves it running. |
 | `cramera-export-site OUT --scenes DIR [--plugin NAME] [--logo FILE]` | Write the viewer and the bundles of a directory as a static site, for any web server, with the browser files of the named installed plugins and the given logo. |
@@ -451,6 +451,8 @@ viewer reads: `$CRAMERA_SCENES`, else `$CRAMERA_DATA/scenes`, else
 | `--fps` | playback rate (default 30) |
 | `--robot PRIM` | the robot's root link; the robot becomes a model of its own with a base pose track, kept although the stage marks it |
 | `--record FILE.json` | a run record whose steps become the timeline segments |
+| `--origin X Y Z YAW` | the stage point (metres, Z up) and heading (degrees about Z) that become the bundle's origin and x axis, such as where a robot is to stand at a table of a scanned building; the camera options are given in the placed frame |
+| `--region MIN_X MIN_Y MAX_X MAX_Y` | draw only the geometry over this rectangle of the placed floor plan: triangles crossing its edge are cut there, prims with nothing over it are skipped (`outside the region`); collision boxes are kept whole |
 
 **Robots stay out by default.** A prim the stage marks as a robot is left out with
 everything below it: Isaac Sim's robot schema (`IsaacRobotAPI`) in the prim's authored

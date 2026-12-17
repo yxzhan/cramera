@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { BUSY_CLASS } from 'cramera-viewer/core/busy.js';
 import { EventBus } from 'cramera-viewer/core/event-bus.js';
@@ -23,9 +24,9 @@ import {
 } from 'cramera-viewer/protocol.js';
 import { FakeDocument } from 'cramera-testing/fake-document.mjs';
 
-import { placeNodes } from '../../src/cramera_questions/web/graph-layout.js';
+import { labelWidth, placeNodes } from '../../src/cramera_questions/web/graph-layout.js';
 import { GraphPanel, VIEW_TITLES } from '../../src/cramera_questions/web/graph-panel.js';
-import { GraphView, PALETTE_SIZE } from '../../src/cramera_questions/web/graph-view.js';
+import { GraphView, PALETTE_SIZE, shownLabels } from '../../src/cramera_questions/web/graph-view.js';
 import { QuestionsClient } from '../../src/cramera_questions/web/questions-client.js';
 import { LIFE_CYCLES, momentAt, NO_CHART_AT_FRAME, NO_MOMENT, statechartView } from '../../src/cramera_questions/web/recorded-statechart.js';
 
@@ -118,6 +119,88 @@ test('clicking a node shows its details and reports its identity', () => {
   base.dispatch('click');
   assert.deepEqual(chosen, ['base']);
   assert.match(graph.element.innerText, /mass: 1/);
+});
+
+// %% labels
+
+/**
+ * @param {number} count How many links hang below the root.
+ * @returns {Object} A kinematic tree of a robot with many links, all in the robot's
+ *   namespace, as a humanoid's.
+ */
+function crowdedView(count) {
+  const links = Array.from({ length: count }, (_, position) => `robot_1/left_finger_${position}_distal_link`);
+  return {
+    [GraphViewKey.VIEW]: GraphViewName.KINEMATICS,
+    [GraphViewKey.LAYOUT]: GraphLayout.HIERARCHY,
+    [GraphViewKey.NODES]: [node('world_root', 'link'), node('robot_1/base_link', 'link'), ...links.map((link) => node(link, 'link'))],
+    [GraphViewKey.EDGES]: [edge('world_root', 'robot_1/base_link'), ...links.map((link) => edge('robot_1/base_link', link))],
+    [GraphViewKey.LEGEND]: [{ [LegendEntryKey.GROUP]: 'link', [LegendEntryKey.LABEL]: 'Link' }],
+  };
+}
+
+/**
+ * @param {GraphView} graph A drawn graph.
+ * @returns {Array<Object>} The texts of its nodes.
+ */
+function labelsOf(graph) {
+  return graph.element.findAll((element) => element.tagName === 'text');
+}
+
+test('labels leave out the namespace every namespaced node shares, and keep others whole', () => {
+  assert.deepEqual(shownLabels(['world_root', 'robot_1/base_link', 'robot_1/head_link']), ['world_root', 'base_link', 'head_link']);
+  assert.deepEqual(shownLabels(['robot_1/base_link', 'table_1/top']), ['robot_1/base_link', 'table_1/top']);
+  assert.deepEqual(shownLabels(['robot_1/base_link']), ['robot_1/base_link']);
+  assert.deepEqual(shownLabels(['robot_1/', 'robot_1/arm']), ['robot_1/', 'arm']);
+});
+
+test('a drawn node shows its short label and keeps its full name for hovering', () => {
+  const graph = new GraphView(new FakeDocument(), () => {});
+  graph.show(crowdedView(2));
+  const texts = labelsOf(graph).map((label) => label.textContent);
+  assert.deepEqual(texts, ['world_root', 'base_link', 'left_finger_0_distal_link', 'left_finger_1_distal_link']);
+  const titles = graph.element.findAll((element) => element.tagName === 'title').map((title) => title.textContent);
+  assert.equal(titles[1], 'robot_1/base_link');
+});
+
+test('siblings of a hierarchy are spaced so their labels fit side by side', () => {
+  const view = crowdedView(3);
+  const labels = new Map(view[GraphViewKey.NODES].map((each, position) => [each[GraphNodeKey.IDENTIFIER], shownLabels(view[GraphViewKey.NODES].map((one) => one[GraphNodeKey.LABEL]))[position]]));
+  const places = placeNodes(view, labels);
+  const xs = view[GraphViewKey.NODES].slice(2).map((each) => places.get(each[GraphNodeKey.IDENTIFIER]).x);
+  for (let position = 1; position < xs.length; position++) assert.ok(xs[position] - xs[position - 1] >= labelWidth('left_finger_0_distal_link'));
+});
+
+test('labels that would overlap are left out until zoomed in, hovered or chosen', () => {
+  const graph = new GraphView(new FakeDocument(), () => {});
+  graph.show(crowdedView(40));
+  const crowded = () => labelsOf(graph).filter((label) => label.getAttribute('class') === 'crowded');
+  const fitted = crowded().length;
+  assert.ok(fitted > 0, 'a crowded graph leaves labels out');
+  assert.ok(fitted < labelsOf(graph).length, 'a crowded graph still labels some nodes');
+  assert.notEqual(labelsOf(graph)[0].getAttribute('class'), 'crowded');
+  const [, zoomIn] = graph.element.children[1].children;
+  for (let press = 0; press < 12; press++) zoomIn.dispatch('click');
+  assert.ok(crowded().length < fitted, 'zooming in shows more labels');
+  const marks = graph.element.findAll((element) => element.getAttribute('class')?.startsWith('graph-node'));
+  marks.at(-1).dispatch('click');
+  assert.match(marks.at(-1).getAttribute('class'), /\bselected\b/);
+  assert.doesNotMatch(marks[0].getAttribute('class'), /\bselected\b/);
+});
+
+test('a few well-spaced nodes keep all their labels', () => {
+  const graph = new GraphView(new FakeDocument(), () => {});
+  graph.show(treeView(GraphLayout.HIERARCHY));
+  assert.ok(labelsOf(graph).every((label) => label.getAttribute('class') !== 'crowded'));
+});
+
+test('the legend sits beside the drawing in the flow of the view, not over the graph', () => {
+  const css = readFileSync(new URL('../../src/cramera_questions/web/questions.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.graph \.legend \{([^}]*)\}/)[1];
+  assert.doesNotMatch(rule, /position:\s*absolute/);
+  const graph = new GraphView(new FakeDocument(), () => {});
+  const order = graph.element.children.map((child) => child.className ?? child.tagName);
+  assert.ok(order.indexOf('legend') > order.indexOf('graph-controls'));
 });
 
 // %% controls

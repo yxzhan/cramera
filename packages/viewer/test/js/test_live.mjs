@@ -6,8 +6,8 @@ import { BUSY_CLASS } from '../../src/cramera/web/core/busy.js';
 import { EventBus } from '../../src/cramera/web/core/event-bus.js';
 import { RequestFailed } from '../../src/cramera/web/core/viewer-api.js';
 import { liveAddressOf, sceneOf, withLive } from '../../src/cramera/web/core/scene-address.js';
-import { LiveClient, readAddressOf } from '../../src/cramera/web/live/live-client.js';
-import { LiveListener, LiveSession, PollInterval } from '../../src/cramera/web/live/live-session.js';
+import { LiveClient, readAddressOf, topicPrefixOf } from '../../src/cramera/web/live/live-client.js';
+import { IdleInterval, LiveListener, LiveSession, PollInterval, REST_AFTER } from '../../src/cramera/web/live/live-session.js';
 import { DEFAULT_LIVE_ADDRESS, LiveActions, LiveBadge, LiveBadgeState, LivePanel, MarkerNote, offeredText, recordingText } from '../../src/cramera/web/panels/live-panel.js';
 import { MarkerNamespace } from '../../src/cramera/web/scene/debug-markers.js';
 import {
@@ -28,8 +28,10 @@ import {
   RecordingStatusKey,
   RobotTaskKey,
   SceneDestination,
+  TopicPrefix,
   ViewerEvent,
 } from '../../src/cramera/web/protocol.js';
+import { UpdateStream, liveTopic } from '../../src/cramera/web/core/updates.js';
 import { FakeDocument, FakeStorage } from './support/fake-document.mjs';
 
 const INFO = {
@@ -108,6 +110,159 @@ test('a session polls every part at its own interval and stops all of them', () 
   assert.deepEqual([...timers.intervals.values()].map((timer) => timer.milliseconds).sort((a, b) => a - b), Object.values(PollInterval).sort((a, b) => a - b));
   session.stop();
   assert.equal(timers.intervals.size, 0);
+});
+
+/**
+ * An `EventSource` the test drives as the viewer's update stream.
+ */
+class FakeSource extends EventTarget {
+  constructor(url) {
+    super();
+    this.url = url;
+    this.readyState = 0;
+  }
+
+  opened() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('open'));
+  }
+
+  send(route, value) {
+    this.dispatchEvent(new MessageEvent(liveTopic(TopicPrefix.LIVE, route), { data: JSON.stringify(value) }));
+  }
+
+  dropped() {
+    this.readyState = 0;
+    this.dispatchEvent(new Event('error'));
+  }
+
+  close() {}
+}
+
+/**
+ * @returns {{updates: UpdateStream, sources: Array<FakeSource>}} A stream the test
+ *   drives, and every source it opened.
+ */
+function fakeStream() {
+  const sources = [];
+  const updates = new UpdateStream({ open: (url) => { const source = new FakeSource(url); sources.push(source); return source; }, timers: { setTimeout: () => 0, clearTimeout: () => {} }, base: 'http://viewer/' });
+  return { updates, sources };
+}
+
+const settledLive = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a session following the update stream asks nothing while it is open and shows each part as it arrives', async () => {
+  const { client, reads } = fakeClient({ [LiveRoute.INFO]: INFO, [LiveRoute.STATE]: { [LiveStateKey.SEQUENCE_NUMBER]: 1 } });
+  const timers = new ManualTimers();
+  const { updates, sources } = fakeStream();
+  const { calls, listener } = recordingListener();
+  const session = new LiveSession(client, timers, new EventBus(), listener, () => 0, updates, TopicPrefix.LIVE);
+  session.start();
+  assert.match(sources[0].url, /topics=.*live%2Fstate/);
+  sources[0].opened();
+  assert.equal(timers.intervals.size, 0);
+  await settledLive();
+  reads.length = 0;
+  sources[0].send(LiveRoute.INFO, INFO);
+  sources[0].send(LiveRoute.STATECHART, {});
+  sources[0].send(LiveRoute.PLAN, { nodes: [] });
+  sources[0].send(LiveRoute.STATE, { [LiveStateKey.SEQUENCE_NUMBER]: 2 });
+  await settledLive();
+  session.sceneShown();
+  await settledLive();
+  sources[0].send(LiveRoute.STATE, { [LiveStateKey.SEQUENCE_NUMBER]: 3 });
+  await settledLive();
+  assert.deepEqual(calls.filter(([kind]) => kind === 'state').map(([, sequence]) => sequence), [2, 3]);
+  assert.ok(calls.some(([kind]) => kind === 'plan'));
+  assert.deepEqual(reads, []);
+  session.stop();
+});
+
+test('a state that arrived before the scene was shown applies once it is', async () => {
+  const { client } = fakeClient({ [LiveRoute.INFO]: INFO });
+  const { updates, sources } = fakeStream();
+  const { calls, listener } = recordingListener();
+  const session = new LiveSession(client, new ManualTimers(), new EventBus(), listener, () => 0, updates, TopicPrefix.LIVE);
+  session.start();
+  sources[0].opened();
+  sources[0].send(LiveRoute.INFO, INFO);
+  sources[0].send(LiveRoute.STATE, { [LiveStateKey.SEQUENCE_NUMBER]: 7 });
+  await settledLive();
+  assert.deepEqual(calls.filter(([kind]) => kind === 'state'), []);
+  session.sceneShown();
+  await settledLive();
+  assert.deepEqual(calls.filter(([kind]) => kind === 'state').map(([, sequence]) => sequence), [7]);
+});
+
+test('while the update stream is not open, the session polls as it does without one', () => {
+  const timers = new ManualTimers();
+  const { updates, sources } = fakeStream();
+  const session = new LiveSession(fakeClient({}).client, timers, new EventBus(), recordingListener().listener, () => 0, updates, TopicPrefix.LIVE);
+  session.start();
+  assert.equal(timers.intervals.size, Object.keys(PollInterval).length);
+  sources[0].opened();
+  assert.equal(timers.intervals.size, 0);
+  sources[0].dropped();
+  assert.equal(timers.intervals.size, Object.keys(PollInterval).length);
+  session.stop();
+  assert.equal(timers.intervals.size, 0);
+});
+
+test('the stream follows the default publisher the viewer relays, and a publisher a plugin offered with its topics', () => {
+  const relay = 'http://viewer/api/live/';
+  assert.equal(topicPrefixOf('http://127.0.0.1:8765', relay), TopicPrefix.LIVE);
+  assert.equal(topicPrefixOf('http://127.0.0.1:8798', relay), null);
+  assert.equal(topicPrefixOf('http://127.0.0.1:8798', relay, 'plan-builder/live'), 'plan-builder/live');
+});
+
+/**
+ * Run the session's timers for a while, the clock advancing in steps of the fastest one.
+ * @param {ManualTimers} timers The session's timers.
+ * @param {{now: number}} clock The session's clock.
+ * @param {number} milliseconds How long.
+ */
+async function runFor(timers, clock, milliseconds) {
+  const end = clock.now + milliseconds;
+  while (clock.now < end) {
+    clock.now += PollInterval.STATE;
+    for (const timer of [...timers.intervals.values()]) if (clock.now % timer.milliseconds === 0) await timer.callback();
+  }
+}
+
+test('a world that rests is polled at the idle intervals, one that moves at the full rate again', async () => {
+  let sequence = 1;
+  const { client, reads } = fakeClient({
+    [LiveRoute.INFO]: INFO,
+    [LiveRoute.LIVE_SCENE]: { [LiveSceneKey.SCENE]: '__live__' },
+    [LiveRoute.STATE]: () => ({ [LiveStateKey.SEQUENCE_NUMBER]: sequence }),
+    [LiveRoute.PLAN]: {},
+    [LiveRoute.STATECHART]: {},
+    [LiveRoute.RECORDING]: {},
+  });
+  const timers = new ManualTimers();
+  const clock = { now: 0 };
+  const session = new LiveSession(client, timers, new EventBus(), recordingListener().listener, () => clock.now);
+  session.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  session.sceneShown();
+  await runFor(timers, clock, REST_AFTER);
+  reads.length = 0;
+  await runFor(timers, clock, 10000);
+  const resting = reads.filter((route) => route === LiveRoute.STATE).length;
+  const restingPlans = reads.filter((route) => route === LiveRoute.PLAN).length;
+  reads.length = 0;
+  sequence += 1;
+  await runFor(timers, clock, PollInterval.STATE + IdleInterval.STATE);
+  reads.length = 0;
+  for (let step = 0; step < 10; step += 1) {
+    sequence += 1;
+    await runFor(timers, clock, PollInterval.STATE);
+  }
+  const moving = reads.filter((route) => route === LiveRoute.STATE).length;
+  session.stop();
+  assert.ok(resting > 0 && resting <= 10000 / IdleInterval.STATE + 1, `the resting state was read ${resting} times in 10 s`);
+  assert.ok(restingPlans <= 10000 / IdleInterval.PLAN + 1, `the resting plan was read ${restingPlans} times in 10 s`);
+  assert.equal(moving, 10);
 });
 
 test('a connection is announced once and the world\'s scene shown when its model changes', async () => {
@@ -200,7 +355,7 @@ test('a session waiting for a robot task follows only a run of it', async () => 
   const others = [];
   const calls = [];
   const listener = new LiveListener((scene) => calls.push(['scene', scene]), () => calls.push(['state']), () => calls.push(['plan']), () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, (info) => others.push(info[LiveInfoKey.ROBOT_TASK]));
-  const session = new LiveSession(client, new ManualTimers(), bus, listener, { [RobotTaskKey.ROBOT]: 'PandaOmron', [RobotTaskKey.TASK]: 'TurnOnSinkFaucet' });
+  const session = new LiveSession(client, new ManualTimers(), bus, listener, undefined, null, '', { [RobotTaskKey.ROBOT]: 'PandaOmron', [RobotTaskKey.TASK]: 'TurnOnSinkFaucet' });
   await session.pollInfo();
   await session.pollPlan();
   assert.equal(session.info, null);
@@ -226,7 +381,7 @@ test('a session waiting for a robot task does not follow a run that names none',
   const { client } = fakeClient({ [LiveRoute.INFO]: INFO });
   const others = [];
   const listener = new LiveListener(() => assert.fail('no scene is shown'), () => {}, () => {}, () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, (info) => others.push(info));
-  const session = new LiveSession(client, new ManualTimers(), new EventBus(), listener, { [RobotTaskKey.ROBOT]: 'pr2' });
+  const session = new LiveSession(client, new ManualTimers(), new EventBus(), listener, undefined, null, '', { [RobotTaskKey.ROBOT]: 'pr2' });
   await session.pollInfo();
   assert.deepEqual(others, [INFO]);
 });

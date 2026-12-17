@@ -64,6 +64,51 @@ class ViewerRoute(StrEnum):
     page has to reach.
     """
 
+    UPDATES = "/api/updates"
+    """
+    A stream of server-sent events: for each topic the query parameter
+    :attr:`UpdatesParameter.TOPICS` names, its value when the page connects and again
+    each time it changes, as an event named after the topic whose data is the value as
+    JSON.
+    """
+
+
+class UpdatesParameter(StrEnum):
+    """
+    The query parameters of :attr:`ViewerRoute.UPDATES`.
+    """
+
+    TOPICS = "topics"
+    """
+    The topics followed, separated by commas.
+    """
+
+
+class UpdateEvent(StrEnum):
+    """
+    The events of :attr:`ViewerRoute.UPDATES` that name no topic.
+    """
+
+    UNAVAILABLE = "unavailable"
+    """
+    The topics, as a JSON list, the viewer could no longer read; the stream ends after
+    it, so the page reads them by their routes instead.
+    """
+
+
+class TopicPrefix(StrEnum):
+    """
+    What the name of a topic of :attr:`ViewerRoute.UPDATES` starts with, followed by
+    ``/``; a plugin's topics start with the plugin's name.
+    """
+
+    LIVE = "live"
+    """
+    A read of the live publisher the viewer relays, named after its route:
+
+    ``live/state`` follows ``/api/live/state``.
+    """
+
 
 # %% answers
 
@@ -76,6 +121,12 @@ class ErrorKey(StrEnum):
     ERROR = "error"
     """
     The reason the request failed.
+    """
+
+    OUTPUT = "output"
+    """
+    The whole output of the process behind the failure, for a person looking into it;
+    absent when no process printed one.
     """
 
 
@@ -100,6 +151,30 @@ class EnvironmentVariable(StrEnum):
     LOGO = "CRAMERA_LOGO"
     """
     An image file the viewer shows as its logo instead of the AICOR logo.
+    """
+
+    DEPLOYMENT = "CRAMERA_DEPLOYMENT"
+    """
+    Which build of the deployment the viewer runs in, such as the AICOR platform's build
+    id, shown beside the viewer's version.
+    """
+
+    NAVIGATION = "CRAMERA_NAVIGATION"
+    """
+    The pages the top bar links, as identities separated by commas: ``scene``,
+    ``ontology`` and the names of plugins with a navigation entry.
+
+    A product built on cramera names the pages it offers; the others stay reachable by
+    their address. Unset, the top bar links every page.
+    """
+
+    SCENE_PANELS = "CRAMERA_SCENE_PANELS"
+    """
+    The side panels the scene page offers as tabs, in their order, as identities
+    separated by commas, such as ``knowledge`` and ``details``.
+
+    A product built on cramera names the panels its people need; the others get no tab.
+    Unset, the scene page offers every panel.
     """
 
 
@@ -147,6 +222,16 @@ class PluginKey(StrEnum):
     The plugin's entry in the viewer's navigation.
     """
 
+    HEADER = "header"
+    """
+    The URL of the plugin's header module, which adds items to the top bar.
+    """
+
+    ERROR = "error"
+    """
+    Why the plugin could not be loaded.
+    """
+
 
 class NavigationGroup(StrEnum):
     """
@@ -188,6 +273,24 @@ class NavigationKey(StrEnum):
     PAGE = "page"
     """
     The route of the plugin's own page below :attr:`ViewerRoute.PLUGIN_FILES`.
+    """
+
+
+class HeaderSlot(StrEnum):
+    """
+    The places of the top bar a plugin's header module adds its items to; the module's
+    ``addHeaderItems(slots, context)`` receives one element per slot.
+    """
+
+    START = "start"
+    """
+    After the logo, before the page links: what the page works on, such as a site.
+    """
+
+    END = "end"
+    """
+    Among the actions on the right, before the theme switch, such as a button that
+    closes the product.
     """
 
 
@@ -248,6 +351,20 @@ class PluginInfo(JsonDocument):
     )
     """
     The plugin's entry in the viewer's navigation, or None for a plugin without one.
+    """
+
+    header: Optional[str] = document_field(PluginKey.HEADER, default=None)
+    """
+    The URL of the plugin's header module, or None for a plugin that adds nothing to the
+    top bar.
+
+    The module exports ``addHeaderItems(slots, context)``, see :class:`HeaderSlot`.
+    """
+
+    error: Optional[str] = document_field(PluginKey.ERROR, default=None)
+    """
+    Why the plugin could not be loaded, or None for a loaded plugin; a plugin that could
+    not be loaded adds nothing to the viewer.
     """
 
 
@@ -329,6 +446,22 @@ class ViewerInfoKey(StrEnum):
     What the logo shows, for people who cannot see it.
     """
 
+    DEPLOYMENT = "deployment"
+    """
+    Which build of the deployment the viewer runs in.
+    """
+
+    NAVIGATION = "navigation"
+    """
+    The pages the top bar links, or null for every page.
+    """
+
+    SCENE_PANELS = "scenePanels"
+    """
+    The side panels the scene page offers as tabs, in their order, or null for every
+    panel.
+    """
+
 
 class Serving(StrEnum):
     """
@@ -385,4 +518,26 @@ class ViewerInfo(JsonDocument):
     logo_text: Optional[str] = document_field(ViewerInfoKey.LOGO_TEXT, default=None)
     """
     What the logo at :attr:`ViewerRoute.LOGO` shows, or None for the AICOR logo.
+    """
+
+    deployment: Optional[str] = document_field(ViewerInfoKey.DEPLOYMENT, default=None)
+    """
+    Which build of the deployment the viewer runs in, as
+    :attr:`EnvironmentVariable.DEPLOYMENT` names it, or None outside a deployment.
+    """
+
+    navigation: Optional[List[str]] = document_field(
+        ViewerInfoKey.NAVIGATION, default=None
+    )
+    """
+    The identities of the pages the top bar links, as
+    :attr:`EnvironmentVariable.NAVIGATION` names them, or None for every page.
+    """
+
+    scene_panels: Optional[List[str]] = document_field(
+        ViewerInfoKey.SCENE_PANELS, default=None
+    )
+    """
+    The identities of the side panels the scene page offers as tabs, in their order, as
+    :attr:`EnvironmentVariable.SCENE_PANELS` names them, or None for every panel.
     """

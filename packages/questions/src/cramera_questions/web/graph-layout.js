@@ -11,6 +11,21 @@ import { GraphEdgeKey, GraphLayout, GraphNodeKey, GraphViewKey } from '../../pro
 export const Spacing = Object.freeze({ LAYER: 90, SIBLING: 70, EDGE: 80 });
 
 /**
+ * The size of a node's label at the drawing's own scale, in drawing units: the width of
+ * one character of its 10px font, the height of its line, and the gap kept between
+ * the labels of neighbouring nodes.
+ */
+export const LabelSize = Object.freeze({ CHARACTER: 6, LINE: 12, GAP: 12 });
+
+/**
+ * @param {string} text A label.
+ * @returns {number} How wide it is drawn at the drawing's own scale, in drawing units.
+ */
+export function labelWidth(text) {
+  return text.length * LabelSize.CHARACTER;
+}
+
+/**
  * How the force layout runs: its rounds, the repulsion between nodes, the pull of
  * edges, and how far one round may move a node.
  */
@@ -42,15 +57,18 @@ export class Placement {
 
 /**
  * @param {Object} view A graph view.
+ * @param {Map<string, string>} [labels=new Map()] The label drawn under each node, by
+ *   its identity, so a top-down hierarchy spaces its leaves wide enough for them; a
+ *   node without one is spaced for no label.
  * @returns {Map<string, Placement>} The place of every node, by its identity.
  */
-export function placeNodes(view) {
+export function placeNodes(view, labels = new Map()) {
   const nodes = view[GraphViewKey.NODES] ?? [];
   const edges = view[GraphViewKey.EDGES] ?? [];
   const layout = view[GraphViewKey.LAYOUT] ?? GraphLayout.FREE;
   if (layout === GraphLayout.FREE) return forceLayout(nodes, edges);
+  if (layout !== GraphLayout.HIERARCHY_LEFT_RIGHT) return treeLayout(nodes, edges, (identity) => labelWidth(labels.get(identity) ?? ''));
   const placements = treeLayout(nodes, edges);
-  if (layout !== GraphLayout.HIERARCHY_LEFT_RIGHT) return placements;
   return new Map([...placements].map(([identity, place]) => [identity, new Placement(place.y, place.x)]));
 }
 
@@ -58,12 +76,15 @@ export function placeNodes(view) {
 
 /**
  * Layers the nodes by their depth below the roots; children follow their parent,
- * leaves are spread evenly, each parent is centred over its children.
+ * leaves are spread side by side, at least a sibling's spacing apart and far enough
+ * for their labels, each parent is centred over its children.
  * @param {Array<Object>} nodes The nodes.
  * @param {Array<Object>} edges The edges, from parent to child.
+ * @param {function(string): number} [widthOf] How wide the label of a node, by its
+ *   identity, is drawn; by default no node has a label to make room for.
  * @returns {Map<string, Placement>} The places, top-down.
  */
-export function treeLayout(nodes, edges) {
+export function treeLayout(nodes, edges, widthOf = () => 0) {
   const identities = nodes.map((node) => node[GraphNodeKey.IDENTIFIER]);
   const children = new Map(identities.map((identity) => [identity, []]));
   const hasParent = new Set();
@@ -75,12 +96,18 @@ export function treeLayout(nodes, edges) {
     hasParent.add(child);
   }
   const placements = new Map();
-  let nextLeaf = 0;
+  let previousLeaf = null;
+  const leafAt = (identity) => {
+    const width = Math.max(Spacing.SIBLING, widthOf(identity) + LabelSize.GAP);
+    const x = previousLeaf === null ? 0 : previousLeaf.x + (previousLeaf.width + width) / 2;
+    previousLeaf = { x, width };
+    return x;
+  };
   const place = (identity, depth) => {
     const below = children.get(identity).filter((child) => !placements.has(child));
     placements.set(identity, null);
     const xs = below.map((child) => place(child, depth + 1));
-    const x = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : nextLeaf++ * Spacing.SIBLING;
+    const x = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : leafAt(identity);
     placements.set(identity, new Placement(x, depth * Spacing.LAYER));
     return x;
   };

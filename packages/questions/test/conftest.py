@@ -20,6 +20,7 @@ from .dataset.files import SCENES
 
 TESTS_WITHOUT_KRROOD = (
     "test_browser_modules.py",
+    "test_engine_routes.py",
     "test_plugin_without_krrood.py",
 )
 """

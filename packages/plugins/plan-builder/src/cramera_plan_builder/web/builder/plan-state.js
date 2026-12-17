@@ -9,6 +9,8 @@ import {
   ActionFieldKind,
   ActionSchemaKey,
   DestinationKey,
+  DetectedObjectText,
+  DetectionRegionKey,
   ObjectModelKey,
   PlacementMode,
   PlanBuilderCatalogKey,
@@ -17,8 +19,12 @@ import {
   PlannedObjectKey,
   PlannedRobotKey,
   PlanStepKey,
+  RegionKind,
   RobotModelKey,
+  RobotProfileKey,
+  SkillKey,
   StepConstraintKey,
+  ZoneKey,
 } from '../../../protocol.js';
 import { PlanPose, PoseIndex } from './poses.js';
 
@@ -57,6 +63,7 @@ const Placement = Object.freeze({
   OBJECT_HEIGHT: 0.8,
   OBJECT_SPREAD: 0.15,
   PUT_DOWN_BESIDE: 0.3,
+  MARKER_AHEAD: 0.6,
 });
 
 /**
@@ -92,6 +99,12 @@ export class PlanState {
   #catalog;
 
   /**
+   * Whether the palette offers every native action rather than the profile's skills.
+   * @type {boolean}
+   */
+  #developerMode = false;
+
+  /**
    * The plan document.
    * @type {Object}
    */
@@ -104,11 +117,27 @@ export class PlanState {
   #activeRobot;
 
   /**
+   * Rests a marker's pose on the surface below it; the pose itself until the page knows
+   * the surfaces.
+   * @type {function(Array<number>): Array<number>}
+   */
+  #snapMarker = (pose) => pose;
+
+  /**
    * @param {Object} catalog The plan builder's catalog.
    * @param {Object} plan A plan document.
    */
   constructor(catalog, plan) {
     this.#catalog = catalog;
+    this.restore(plan);
+  }
+
+  /**
+   * Take a plan document in place of the plan, keeping the catalog and the palette's
+   * mode, as Undo and Redo do.
+   * @param {Object} plan A plan document.
+   */
+  restore(plan) {
     this.#plan = structuredClone(plan);
     this.#plan[PlanKey.ROBOTS] ??= [];
     this.#plan[PlanKey.OBJECTS] ??= [];
@@ -137,6 +166,23 @@ export class PlanState {
     const named = model === null ? null : state.#modelNamed(model);
     if (named) state.addRobot(named[RobotModelKey.NAME]);
     return state;
+  }
+
+  /**
+   * @param {Object} catalog The plan builder's catalog.
+   * @param {string|null} environment The environment bundle the new plan is to show.
+   * @param {string|null=} model A robot model to start with, as for `empty`.
+   * @returns {PlanState} A new plan: a copy of the deployment's twin, the world the
+   *   scene page shows (its robot and, in simulation, its objects), when the catalog
+   *   carries one in that environment; else an empty plan.
+   */
+  static fresh(catalog, environment, model = null) {
+    const twin = catalog[PlanBuilderCatalogKey.TWIN] ?? null;
+    if (twin === null || (twin[PlanKey.ENVIRONMENT] ?? null) !== environment) return PlanState.empty(catalog, environment, model);
+    const plan = structuredClone(twin);
+    plan[PlanKey.NAME] = NEW_PLAN_NAME;
+    delete plan[PlanKey.TASK];
+    return new PlanState(catalog, plan);
   }
 
   /**
@@ -244,6 +290,117 @@ export class PlanState {
     if (!schema[ActionSchemaKey.AVAILABLE]) return schema[ActionSchemaKey.UNAVAILABLE_REASON] ?? 'unavailable';
     const lacking = PlanState.fields(schema).find((field) => field[ActionFieldKey.REQUIRED] && field[ActionFieldKey.KIND] === ActionFieldKind.ENUM && this.choices(robot, field).length === 0);
     return lacking ? `${this.modelLabel(robot[PlannedRobotKey.MODEL])} offers no ${lacking[ActionFieldKey.ENUM_TYPE]} for field '${lacking[ActionFieldKey.NAME]}'` : null;
+  }
+
+  // %% skills
+
+  /**
+   * @returns {boolean} Whether the palette offers every native action rather than the
+   *   robot profile's skills.
+   */
+  developerMode() {
+    return this.#developerMode;
+  }
+
+  /**
+   * @param {boolean} enabled Whether the palette offers every native action.
+   */
+  setDeveloperMode(enabled) {
+    this.#developerMode = enabled;
+  }
+
+  /**
+   * @returns {Array<Object>} The robot profile's skills, in its order; empty without a
+   *   profile.
+   */
+  skills() {
+    return this.#catalog[PlanBuilderCatalogKey.PROFILE]?.[RobotProfileKey.SKILLS] ?? [];
+  }
+
+  /**
+   * @returns {boolean} Whether the palette offers the profile's skills: there are skills
+   *   and developer mode is off.
+   */
+  curated() {
+    return this.skills().length > 0 && !this.#developerMode;
+  }
+
+  /**
+   * @param {string} identifier A skill's identifier.
+   * @returns {Object|null} The profile's skill of that identifier, or null.
+   */
+  skill(identifier) {
+    return this.skills().find((skill) => skill[SkillKey.IDENTIFIER] === identifier) ?? null;
+  }
+
+  /**
+   * @param {Object} robot A robot of the plan.
+   * @returns {Array<Object>} The profile's skills whose action the robot can take.
+   */
+  offeredSkills(robot) {
+    return this.skills().filter((skill) => {
+      const schema = this.schema(skill[SkillKey.ACTION]);
+      return schema !== null && this.refusal(robot, schema) === null;
+    });
+  }
+
+  /**
+   * Add a step of a skill to the edited robot: a step of its action, starting with the
+   * skill's values.
+   * @param {string} identifier A skill of the robot profile.
+   * @param {number=} index Where the step goes; at the end by default.
+   * @returns {string} The step's identity.
+   * @throws {PlanRefused} When the profile has no such skill or the robot cannot take
+   *   its action.
+   */
+  addSkill(identifier, index = this.steps().length) {
+    const skill = this.skill(identifier);
+    if (skill === null) throw new PlanRefused(`The robot profile has no skill ${identifier}.`);
+    const added = this.addStep(skill[SkillKey.ACTION], index);
+    const step = this.step(added);
+    step[PlanStepKey.SKILL] = identifier;
+    Object.assign(step[PlanStepKey.VALUES], structuredClone(skill[SkillKey.VALUES] ?? {}));
+    return added;
+  }
+
+  /**
+   * @param {Object} step A step of a robot.
+   * @returns {string} The step's name: its skill's label, else its action's label, else
+   *   its action's identifier.
+   */
+  stepLabel(step) {
+    const skill = this.stepSkill(step);
+    if (skill) return skill[SkillKey.LABEL];
+    return this.schema(step[PlanStepKey.ACTION])?.[ActionSchemaKey.LABEL] ?? step[PlanStepKey.ACTION];
+  }
+
+  /**
+   * @param {Object} step A step of a robot.
+   * @param {Object} schema Its action.
+   * @returns {Array<Object>} The fields a person edits on the step: those its skill
+   *   names while the palette offers skills, else every field.
+   */
+  shownFields(step, schema) {
+    const names = this.curatedSkill(step)?.[SkillKey.FIELDS];
+    const fields = PlanState.fields(schema);
+    return names ? fields.filter((field) => names.includes(field[ActionFieldKey.NAME])) : fields;
+  }
+
+  /**
+   * @param {Object} step A step of a robot.
+   * @returns {Object|null} The profile's skill the step was added as, or null.
+   */
+  stepSkill(step) {
+    return step[PlanStepKey.SKILL] ? this.skill(step[PlanStepKey.SKILL]) : null;
+  }
+
+  /**
+   * @param {Object} step A step of a robot.
+   * @returns {Object|null} The step's skill while the palette offers skills, which then
+   *   decides what the step's card shows; null otherwise.
+   */
+  curatedSkill(step) {
+    return this.curated() ? this.stepSkill(step) : null;
   }
 
   /**
@@ -379,6 +536,8 @@ export class PlanState {
     if (PlanPose.rounded(pose[PoseIndex.Z]) === PlanPose.rounded(this.standingHeight(robot[PlannedRobotKey.MODEL]))) pose[PoseIndex.Z] = this.standingHeight(modelName);
     robot[PlannedRobotKey.MODEL] = modelName;
     robot[PlannedRobotKey.JOINT_POSITIONS] = {};
+    robot[PlannedRobotKey.HELD_OBJECTS] = {};
+    delete robot[PlannedRobotKey.CONTINUED_FROM];
     const offered = new Set(this.offeredActions(robot).map((schema) => schema[ActionSchemaKey.NAME]));
     const kept = robot[PlannedRobotKey.STEPS].filter((step) => offered.has(step[PlanStepKey.ACTION]));
     for (const step of kept) {
@@ -411,11 +570,44 @@ export class PlanState {
   }
 
   /**
+   * Give a robot the posture it starts in; what its grippers held stood in the old
+   * one, so it starts holding nothing, and no longer from where a run left it.
    * @param {string} identifier The robot's identity.
    * @param {Object<string, number>} positions Its start posture by joint name.
    */
   setRobotPosture(identifier, positions) {
-    this.robot(identifier)[PlannedRobotKey.JOINT_POSITIONS] = { ...positions };
+    const robot = this.robot(identifier);
+    robot[PlannedRobotKey.JOINT_POSITIONS] = { ...positions };
+    robot[PlannedRobotKey.HELD_OBJECTS] = {};
+    delete robot[PlannedRobotKey.CONTINUED_FROM];
+  }
+
+  /**
+   * @param {string} identifier The robot's identity.
+   * @param {string} mode The `RunMode` of the simulated run whose end the robot starts
+   *   from, holding what that run left in its grippers.
+   */
+  setRobotContinuedFrom(identifier, mode) {
+    this.robot(identifier)[PlannedRobotKey.CONTINUED_FROM] = mode;
+  }
+
+  /**
+   * @param {string} identifier The robot's identity.
+   * @param {Object<string, string>} held The objects its grippers hold when it starts:
+   *   the full name of the tool frame holding each, by the object's identity.
+   */
+  setRobotHeldObjects(identifier, held) {
+    this.robot(identifier)[PlannedRobotKey.HELD_OBJECTS] = { ...held };
+  }
+
+  /**
+   * Take an object out of every robot's grippers, as when it was moved or removed.
+   * @param {string} identifier The object's identity.
+   */
+  #letGo(identifier) {
+    for (const robot of this.robots()) {
+      if (robot[PlannedRobotKey.HELD_OBJECTS]?.[identifier] !== undefined) delete robot[PlannedRobotKey.HELD_OBJECTS][identifier];
+    }
   }
 
   // %% steps
@@ -439,9 +631,10 @@ export class PlanState {
   }
 
   /**
-   * Add a step to the edited robot with the values it can run with right away: the
-   * first object, the robot's first choice or the field's default, a target ahead of
-   * the robot or beside the object it puts down.
+   * Add a step to the edited robot with the values it can start from: the robot's first
+   * choice or the field's default, a target ahead of the robot. Its objects are left
+   * for the person to choose, so no step acts on an object nobody chose; a target
+   * beside the object it puts down follows once that object is chosen.
    * @param {string} action The class name of an action the robot can take.
    * @param {number=} index Where the step goes; at the end by default.
    * @returns {string} The step's identity.
@@ -457,11 +650,9 @@ export class PlanState {
     const step = { [PlanStepKey.IDENTIFIER]: identifier, [PlanStepKey.ACTION]: action, [PlanStepKey.VALUES]: {}, [PlanStepKey.CONSTRAINTS]: [] };
     const values = step[PlanStepKey.VALUES];
     for (const field of PlanState.fields(schema)) {
-      if (field[ActionFieldKey.REQUIRED] && field[ActionFieldKey.KIND] === ActionFieldKind.BODY && this.objects().length > 0) values[field[ActionFieldKey.NAME]] = this.objects()[0][PlannedObjectKey.IDENTIFIER];
-    }
-    for (const field of PlanState.fields(schema)) {
-      if (!field[ActionFieldKey.REQUIRED]) continue;
-      const value = this.#defaultValue(robot, schema, field, step);
+      // a step looking for objects looks at the whole table unless told otherwise
+      if (!field[ActionFieldKey.REQUIRED] && field[ActionFieldKey.KIND] !== ActionFieldKind.REGION) continue;
+      const value = this.#defaultValue(robot, schema, field);
       if (value !== undefined) values[field[ActionFieldKey.NAME]] = value;
     }
     this.steps().splice(index, 0, step);
@@ -491,19 +682,42 @@ export class PlanState {
   }
 
   /**
+   * @param {function(Array<number>): Array<number>} snap Rests a marker's pose on the
+   *   surface below it, which every marker the plan is given from now on is.
+   */
+  setMarkerSnap(snap) {
+    this.#snapMarker = snap;
+  }
+
+  /**
+   * @returns {Array<Object>} The robot profile's named zones, none without a profile.
+   */
+  zones() {
+    return this.#catalog[PlanBuilderCatalogKey.PROFILE]?.[RobotProfileKey.ZONES] ?? [];
+  }
+
+  /**
    * @param {string} identifier A step of the edited robot.
    * @param {string} name The name of a field of the step's action.
    * @param {*} value Its JSON value; null leaves the field to the action's default.
    */
   setValue(identifier, name, value) {
-    const values = this.step(identifier)[PlanStepKey.VALUES];
+    const step = this.step(identifier);
+    const values = step[PlanStepKey.VALUES];
     if (value === null) delete values[name];
     else values[name] = value;
+    if (value === null || this.stepObject(step) !== value) return;
+    // a put-down step without a target yet takes one beside the object just chosen
+    for (const field of PlanState.fields(this.schema(step[PlanStepKey.ACTION]))) {
+      if (field[ActionFieldKey.ACCEPTS_SURFACE] && field[ActionFieldKey.REQUIRED] && values[field[ActionFieldKey.NAME]] === undefined) values[field[ActionFieldKey.NAME]] = { [DestinationKey.PLACEMENT]: PlacementMode.POSE, [DestinationKey.POSE]: this.#besideObject(step) };
+    }
   }
 
   /**
-   * Choose whether a field accepting a surface names a pose or a surface; a pose starts
-   * beside the step's object, a surface as the catalog's first surface type.
+   * Choose how a field accepting a surface names where the object goes: a pose or a
+   * marker starts beside the step's object, the marker resting on the surface below, a
+   * surface as the catalog's first surface type, a zone as the profile's first, on
+   * top of the first other object the step can name and into the first container.
    * @param {string} identifier A step of the edited robot.
    * @param {string} name The name of a field accepting a surface.
    * @param {string} placement A `PlacementMode` value.
@@ -513,7 +727,49 @@ export class PlanState {
     const destination = { ...(step[PlanStepKey.VALUES][name] ?? {}), [DestinationKey.PLACEMENT]: placement };
     if (placement === PlacementMode.POSE) destination[DestinationKey.POSE] ??= this.#besideObject(step);
     if (placement === PlacementMode.SURFACE) destination[DestinationKey.SURFACE_TYPE] ??= this.#catalog[PlanBuilderCatalogKey.SURFACE_TYPES][0];
+    if (placement === PlacementMode.ZONE) destination[DestinationKey.ZONE] ??= this.zones()[0]?.[ZoneKey.IDENTIFIER];
+    if (placement === PlacementMode.ON_TOP_OF) destination[DestinationKey.OBJECT] ??= this.supportChoices(identifier)[0]?.value;
+    if (placement === PlacementMode.INTO && !this.containerChoices(identifier).some((choice) => choice.value === destination[DestinationKey.OBJECT])) destination[DestinationKey.OBJECT] = this.containerChoices(identifier)[0]?.value;
+    if (placement === PlacementMode.MARKER) destination[DestinationKey.POSE] = this.#snapMarker(destination[DestinationKey.POSE] ?? this.#besideObject(step) ?? this.#markerStart());
     step[PlanStepKey.VALUES][name] = destination;
+  }
+
+  /**
+   * Choose where a step looks for objects; a zone starts as the profile's first, a
+   * marker ahead of the robot or at the plan's first object.
+   * @param {string} identifier A step of the edited robot.
+   * @param {string} name The name of a region field.
+   * @param {string} kind A `RegionKind` value.
+   */
+  setRegion(identifier, name, kind) {
+    const region = { [DetectionRegionKey.KIND]: kind };
+    if (kind === RegionKind.ZONE) region[DetectionRegionKey.ZONE] = this.zones()[0]?.[ZoneKey.IDENTIFIER];
+    if (kind === RegionKind.MARKER) region[DetectionRegionKey.POSE] = this.#snapMarker(this.#markerStart());
+    this.step(identifier)[PlanStepKey.VALUES][name] = region;
+  }
+
+  /**
+   * @param {string} identifier A step of the edited robot.
+   * @returns {Array<{value: string, label: string}>} The objects the step can put its
+   *   object on top of: those its object fields can name, but its own object.
+   */
+  supportChoices(identifier) {
+    const own = this.stepObject(this.step(identifier));
+    return this.objectChoices(identifier).filter((choice) => choice.value !== own);
+  }
+
+  /**
+   * @param {string} identifier A step of the edited robot.
+   * @returns {Array<{value: string, label: string}>} The objects the step can put its
+   *   object into: the plan's objects whose model the catalog names a container, but
+   *   its own object.
+   */
+  containerChoices(identifier) {
+    const containers = new Set(this.#catalog[PlanBuilderCatalogKey.OBJECTS].filter((model) => model[ObjectModelKey.CONTAINER]).map((model) => model[ObjectModelKey.IDENTIFIER]));
+    const own = this.stepObject(this.step(identifier));
+    return this.objects()
+      .filter((item) => containers.has(item[PlannedObjectKey.MODEL]) && item[PlannedObjectKey.IDENTIFIER] !== own)
+      .map((item) => ({ value: item[PlannedObjectKey.IDENTIFIER], label: item[PlannedObjectKey.IDENTIFIER] }));
   }
 
   /**
@@ -528,18 +784,25 @@ export class PlanState {
 
   /**
    * @param {Object} step A step of the plan.
-   * @returns {Array<{field: string, pose: Array<number>, object: string|undefined}>}
-   *   The poses the step names: each pose field's pose, and each destination at a pose
-   *   with the object put down there.
+   * @returns {Array<{field: string, pose: Array<number>, object: string|undefined, marker: boolean}>}
+   *   The poses the step names: each pose field's pose, each destination at a pose or a
+   *   marker with the object put down there, and the marker a region lies around;
+   *   `marker` tells a marker, which slides over the surface below it.
    */
   targets(step) {
     const targets = [];
     for (const field of PlanState.fields(this.schema(step[PlanStepKey.ACTION]) ?? {})) {
       const name = field[ActionFieldKey.NAME];
       const value = step[PlanStepKey.VALUES][name];
-      if (!POSE_KINDS.includes(field[ActionFieldKey.KIND]) || value === undefined) continue;
-      if (!field[ActionFieldKey.ACCEPTS_SURFACE]) targets.push({ field: name, pose: value, object: undefined });
-      else if (value[DestinationKey.PLACEMENT] !== PlacementMode.SURFACE && value[DestinationKey.POSE]) targets.push({ field: name, pose: value[DestinationKey.POSE], object: this.stepObject(step) });
+      if (value === undefined) continue;
+      if (field[ActionFieldKey.KIND] === ActionFieldKind.REGION) {
+        if (value[DetectionRegionKey.KIND] === RegionKind.MARKER && value[DetectionRegionKey.POSE]) targets.push({ field: name, pose: value[DetectionRegionKey.POSE], object: undefined, marker: true });
+        continue;
+      }
+      if (!POSE_KINDS.includes(field[ActionFieldKey.KIND])) continue;
+      const placement = value[DestinationKey.PLACEMENT] ?? PlacementMode.POSE;
+      if (!field[ActionFieldKey.ACCEPTS_SURFACE]) targets.push({ field: name, pose: value, object: undefined, marker: false });
+      else if ([PlacementMode.POSE, PlacementMode.MARKER].includes(placement) && value[DestinationKey.POSE]) targets.push({ field: name, pose: value[DestinationKey.POSE], object: this.stepObject(step), marker: placement === PlacementMode.MARKER });
     }
     return targets;
   }
@@ -551,9 +814,12 @@ export class PlanState {
    */
   setTarget(identifier, name, pose) {
     const step = this.step(identifier);
+    const values = step[PlanStepKey.VALUES];
     const field = PlanState.fields(this.schema(step[PlanStepKey.ACTION])).find((candidate) => candidate[ActionFieldKey.NAME] === name);
-    if (field?.[ActionFieldKey.ACCEPTS_SURFACE]) step[PlanStepKey.VALUES][name] = { [DestinationKey.PLACEMENT]: PlacementMode.POSE, [DestinationKey.POSE]: pose };
-    else step[PlanStepKey.VALUES][name] = pose;
+    if (field?.[ActionFieldKey.KIND] === ActionFieldKind.REGION) values[name] = { [DetectionRegionKey.KIND]: RegionKind.MARKER, [DetectionRegionKey.POSE]: this.#snapMarker(pose) };
+    else if (field?.[ActionFieldKey.ACCEPTS_SURFACE] && values[name]?.[DestinationKey.PLACEMENT] === PlacementMode.MARKER) values[name] = { [DestinationKey.PLACEMENT]: PlacementMode.MARKER, [DestinationKey.POSE]: this.#snapMarker(pose) };
+    else if (field?.[ActionFieldKey.ACCEPTS_SURFACE]) values[name] = { [DestinationKey.PLACEMENT]: PlacementMode.POSE, [DestinationKey.POSE]: pose };
+    else values[name] = pose;
   }
 
   /**
@@ -574,10 +840,10 @@ export class PlanState {
     for (const [name, value] of Object.entries(values)) {
       const field = fields.get(name);
       if (!field) problems.push(`${schema[ActionSchemaKey.LABEL]} has no field '${name}'.`);
-      else if (!this.#fits(robot, field, value)) problems.push(`Field '${name}' cannot be ${JSON.stringify(value)}.`);
+      else if (!this.#fits(robot, field, value, step)) problems.push(`“${field[ActionFieldKey.LABEL]}” cannot be ${JSON.stringify(value)}.`);
     }
     for (const field of fields.values()) {
-      if (field[ActionFieldKey.REQUIRED] && field[ActionFieldKey.KIND] !== ActionFieldKind.GRASP && values[field[ActionFieldKey.NAME]] === undefined) problems.push(`Field '${field[ActionFieldKey.NAME]}' needs a value.`);
+      if (field[ActionFieldKey.REQUIRED] && field[ActionFieldKey.KIND] !== ActionFieldKind.GRASP && values[field[ActionFieldKey.NAME]] === undefined) problems.push(`Needs a value for “${field[ActionFieldKey.LABEL]}”.`);
     }
     return problems;
   }
@@ -625,13 +891,14 @@ export class PlanState {
   }
 
   /**
-   * Add a copy of an object model in front of the edited robot, spread out from the
-   * objects added before.
+   * Add a copy of an object model at a pose, by default in front of the edited robot,
+   * spread out from the objects added before.
    * @param {string} modelIdentifier The identifier of an object model.
+   * @param {Array<number>|null} pose Where the object starts, or null for the default.
    * @returns {string} The object's identity, made from the model's name.
    * @throws {PlanRefused} When the catalog has no such model or the plan is full.
    */
-  addObject(modelIdentifier) {
+  addObject(modelIdentifier, pose = null) {
     const model = this.#catalog[PlanBuilderCatalogKey.OBJECTS].find((candidate) => candidate[ObjectModelKey.IDENTIFIER] === modelIdentifier);
     if (!model) throw new PlanRefused(`The catalog has no object ${modelIdentifier}.`);
     this.#within(this.objects(), PlanBuilderLimitsKey.MAXIMUM_OBJECTS);
@@ -639,21 +906,29 @@ export class PlanState {
     const name = IDENTITY_START.test(base) ? base : `${IdentityPrefix.OBJECT}${base}`;
     const taken = this.objects().map((item) => item[PlannedObjectKey.IDENTIFIER]);
     const identifier = taken.includes(name) ? this.#nextIdentity(`${name}_`, taken) : name;
+    this.objects().push({
+      [PlannedObjectKey.IDENTIFIER]: identifier,
+      [PlannedObjectKey.MODEL]: modelIdentifier,
+      [PlannedObjectKey.POSE]: pose ?? this.#objectAhead(),
+    });
+    return identifier;
+  }
+
+  /**
+   * @returns {Array<number>} The default pose of a new object: in front of the edited
+   *   robot, spread out from the objects added before.
+   */
+  #objectAhead() {
     const robotPose = this.activeRobot()?.[PlannedRobotKey.POSE] ?? PlanPose.of(0, 0, 0, 0);
     const [x, y] = PlanPose.position(robotPose);
     const yaw = PlanPose.yaw(robotPose);
     const sideways = (this.objects().length % 2 === 0 ? 1 : -1) * Math.ceil(this.objects().length / 2) * Placement.OBJECT_SPREAD;
-    this.objects().push({
-      [PlannedObjectKey.IDENTIFIER]: identifier,
-      [PlannedObjectKey.MODEL]: modelIdentifier,
-      [PlannedObjectKey.POSE]: PlanPose.of(
-        PlanPose.rounded(x + Placement.OBJECT_AHEAD * Math.cos(yaw) - sideways * Math.sin(yaw)),
-        PlanPose.rounded(y + Placement.OBJECT_AHEAD * Math.sin(yaw) + sideways * Math.cos(yaw)),
-        Placement.OBJECT_HEIGHT,
-        0,
-      ),
-    });
-    return identifier;
+    return PlanPose.of(
+      PlanPose.rounded(x + Placement.OBJECT_AHEAD * Math.cos(yaw) - sideways * Math.sin(yaw)),
+      PlanPose.rounded(y + Placement.OBJECT_AHEAD * Math.sin(yaw) + sideways * Math.cos(yaw)),
+      Placement.OBJECT_HEIGHT,
+      0,
+    );
   }
 
   /**
@@ -663,6 +938,7 @@ export class PlanState {
   removeObject(identifier) {
     this.object(identifier);
     this.#plan[PlanKey.OBJECTS] = this.objects().filter((item) => item[PlannedObjectKey.IDENTIFIER] !== identifier);
+    this.#letGo(identifier);
     const replacement = this.objects()[0]?.[PlannedObjectKey.IDENTIFIER];
     for (const robot of this.robots()) {
       for (const step of robot[PlannedRobotKey.STEPS]) {
@@ -678,11 +954,54 @@ export class PlanState {
   }
 
   /**
+   * @param {string} identifier A step of the edited robot.
+   * @returns {Array<{value: string, label: string}>} What the step's object fields can
+   *   name: the plan's objects, then the object each earlier step of the robot that
+   *   looks for objects finds, named by that step's number and name as its card shows.
+   */
+  objectChoices(identifier) {
+    const choices = this.objects().map((item) => ({ value: item[PlannedObjectKey.IDENTIFIER], label: item[PlannedObjectKey.IDENTIFIER] }));
+    for (const [index, step] of this.steps().entries()) {
+      if (step[PlanStepKey.IDENTIFIER] === identifier) break;
+      if (!this.looksForObjects(step)) continue;
+      choices.push({ value: `${DetectedObjectText.PREFIX}${step[PlanStepKey.IDENTIFIER]}`, label: `found by ${index + 1}. ${this.stepLabel(step)}` });
+    }
+    return choices;
+  }
+
+  /**
+   * @param {Object} step A step of the plan.
+   * @returns {boolean} Whether its action looks for objects in a region, so later steps
+   *   can name the object it finds.
+   */
+  looksForObjects(step) {
+    return PlanState.fields(this.schema(step[PlanStepKey.ACTION]) ?? {}).some((field) => field[ActionFieldKey.KIND] === ActionFieldKind.REGION);
+  }
+
+  /**
+   * Take over the plan's objects as a scan of the scene found them.
+   * @param {Array<Object>} objects The plan's objects after the scan: those it held,
+   *   moved, and the ones found new. A robot lets go of an object the scan dropped.
+   */
+  replaceObjects(objects) {
+    this.#plan[PlanKey.OBJECTS] = objects;
+    const kept = new Set(objects.map((item) => item[PlannedObjectKey.IDENTIFIER]));
+    for (const robot of this.robots()) {
+      for (const identifier of Object.keys(robot[PlannedRobotKey.HELD_OBJECTS] ?? {})) {
+        if (!kept.has(identifier)) this.#letGo(identifier);
+      }
+    }
+  }
+
+  /**
+   * Put an object where it starts; a robot holding it lets go of it, as it no longer
+   * stands where the gripper holds it.
    * @param {string} identifier The object's identity.
    * @param {Array<number>} pose Where it starts.
    */
   setObjectPose(identifier, pose) {
     this.object(identifier)[PlannedObjectKey.POSE] = pose;
+    this.#letGo(identifier);
   }
 
   /**
@@ -700,14 +1019,15 @@ export class PlanState {
   /**
    * @param {Object} robot The robot taking the step.
    * @param {Object} schema The step's action.
-   * @param {Object} field A required field of it.
-   * @param {Object} step The step being added, with its objects chosen.
-   * @returns {*} The field's starting value, or undefined to leave it for the person.
+   * @param {Object} field A required field of it, or its region field.
+   * @returns {*} The field's starting value, or undefined to leave it for the person: a
+   *   put-down target waits for the step's object.
    */
-  #defaultValue(robot, schema, field, step) {
+  #defaultValue(robot, schema, field) {
     const kind = field[ActionFieldKey.KIND];
     if (kind === ActionFieldKind.ENUM) return this.#defaultMember(robot, field);
-    if (POSE_KINDS.includes(kind) && field[ActionFieldKey.ACCEPTS_SURFACE]) return { [DestinationKey.PLACEMENT]: PlacementMode.POSE, [DestinationKey.POSE]: this.#besideObject(step) };
+    if (kind === ActionFieldKind.REGION) return { [DetectionRegionKey.KIND]: RegionKind.TABLE };
+    if (POSE_KINDS.includes(kind) && field[ActionFieldKey.ACCEPTS_SURFACE]) return undefined;
     if (kind === ActionFieldKind.POSE) return this.#nextTarget(robot, schema, field);
     if (kind in PLAIN_TYPES && kind !== ActionFieldKind.ANNOTATION) return field[ActionFieldKey.DEFAULT] ?? undefined;
     return undefined;
@@ -761,18 +1081,57 @@ export class PlanState {
    * @param {Object} robot The robot taking the step.
    * @param {Object} field A field of the step's action.
    * @param {*} value A value of the step.
+   * @param {Object} step The step.
    * @returns {boolean} Whether the value fits the field's kind and the robot's choices.
    */
-  #fits(robot, field, value) {
+  #fits(robot, field, value, step) {
     const kind = field[ActionFieldKey.KIND];
     if (kind === ActionFieldKind.GRASP) return false;
-    if (kind === ActionFieldKind.BODY) return this.objects().some((item) => item[PlannedObjectKey.IDENTIFIER] === value);
+    if (kind === ActionFieldKind.BODY) return this.objectChoices(step[PlanStepKey.IDENTIFIER]).some((choice) => choice.value === value);
+    if (kind === ActionFieldKind.REGION) return this.#fitsRegion(value);
     if (kind === ActionFieldKind.ENUM) return this.choices(robot, field).includes(value);
     if (kind === ActionFieldKind.INTEGER) return Number.isInteger(value);
     if (kind in PLAIN_TYPES) return typeof value === PLAIN_TYPES[kind];
     if (!field[ActionFieldKey.ACCEPTS_SURFACE]) return PlanPose.isPose(value);
-    if (value?.[DestinationKey.PLACEMENT] === PlacementMode.SURFACE) return typeof value[DestinationKey.SURFACE_TYPE] === 'string';
+    const placement = value?.[DestinationKey.PLACEMENT];
+    if (placement === PlacementMode.SURFACE) return typeof value[DestinationKey.SURFACE_TYPE] === 'string';
+    if (placement === PlacementMode.ZONE) return this.#isZone(value[DestinationKey.ZONE]);
+    if (placement === PlacementMode.ON_TOP_OF) return this.supportChoices(step[PlanStepKey.IDENTIFIER]).some((choice) => choice.value === value[DestinationKey.OBJECT]);
+    if (placement === PlacementMode.INTO) return this.containerChoices(step[PlanStepKey.IDENTIFIER]).some((choice) => choice.value === value[DestinationKey.OBJECT]);
     return PlanPose.isPose(value?.[DestinationKey.POSE]);
+  }
+
+  /**
+   * @param {*} value A region field's value.
+   * @returns {boolean} Whether it is a region of a known kind: a zone the profile names,
+   *   or a marker with its pose.
+   */
+  #fitsRegion(value) {
+    const kind = value?.[DetectionRegionKey.KIND];
+    if (kind === RegionKind.ZONE) return this.#isZone(value[DetectionRegionKey.ZONE]);
+    if (kind === RegionKind.MARKER) return PlanPose.isPose(value[DetectionRegionKey.POSE]);
+    return Object.values(RegionKind).includes(kind);
+  }
+
+  /**
+   * @param {*} identifier A zone's identifier.
+   * @returns {boolean} Whether the robot profile names the zone.
+   */
+  #isZone(identifier) {
+    return this.zones().some((zone) => zone[ZoneKey.IDENTIFIER] === identifier);
+  }
+
+  /**
+   * @returns {Array<number>} Where a new marker starts: at the plan's first object, else
+   *   a little ahead of the edited robot, upright.
+   */
+  #markerStart() {
+    const first = this.objects()[0];
+    if (first) return PlanPose.turned(first[PlannedObjectKey.POSE], 0);
+    const pose = this.activeRobot()?.[PlannedRobotKey.POSE] ?? PlanPose.of(0, 0, 0, 0);
+    const [x, y, z] = PlanPose.position(pose);
+    const yaw = PlanPose.yaw(pose);
+    return PlanPose.of(PlanPose.rounded(x + Placement.MARKER_AHEAD * Math.cos(yaw)), PlanPose.rounded(y + Placement.MARKER_AHEAD * Math.sin(yaw)), z, 0);
   }
 
   /**

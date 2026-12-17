@@ -1535,12 +1535,17 @@ class RobotInstanceKey(StrEnum):
 
     POSE = "pose"
     """
-    The robot's root pose.
+    Where the robot's description is rooted.
     """
 
     JOINT_POSITIONS = "jointPositions"
     """
     The robot's joint values.
+    """
+
+    HELD_OBJECTS = "heldObjects"
+    """
+    The objects the robot's grippers hold.
     """
 
 
@@ -1567,7 +1572,7 @@ class RobotInstance(JsonDocument):
 
     pose: Pose = document_field(RobotInstanceKey.POSE)
     """
-    The robot's root pose in the world.
+    Where the robot's description is rooted in the world, which a viewer draws it at.
     """
 
     joint_positions: Dict[str, float] = document_field(
@@ -1575,6 +1580,14 @@ class RobotInstance(JsonDocument):
     )
     """
     The value of each of the robot's movable joints by its prefixed name.
+    """
+
+    held_objects: Dict[str, str] = document_field(
+        RobotInstanceKey.HELD_OBJECTS, default_factory=dict
+    )
+    """
+    The free objects the robot's grippers hold, as the plan builder names objects: the
+    prefixed name of the tool frame holding each, by the object's name.
     """
 
 
@@ -2096,6 +2109,11 @@ class ConstraintMonitorType(StrEnum):
     Observes whether a point's distance lies within limits.
     """
 
+    IN_FIELD_OF_VIEW = "InFieldOfView"
+    """
+    Observes whether a body lies inside the field of view of the robot's camera.
+    """
+
 
 class ConstraintActivation(StrEnum):
     """
@@ -2237,6 +2255,16 @@ class MonitorParameterKey(StrEnum):
     UPPER_LIMIT = "upper_limit"
     """
     The highest allowed height or distance.
+    """
+
+    TARGET = "target"
+    """
+    The body a field of view monitor keeps in view.
+    """
+
+    MARGIN = "margin"
+    """
+    The angle in radians a body kept in view keeps from every edge of the view.
     """
 
 

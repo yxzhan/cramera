@@ -1,0 +1,36 @@
+/* The plan builder's parts of the viewer's scene page: the Robot panel. */
+
+.robot-panel h2 { font-size: 17px; color: var(--text); margin: 0 0 10px; }
+.robot-panel h3 { font-size: 13px; margin: 16px 0 6px; color: var(--text-muted); font-weight: 600; }
+.robot-skills { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.robot-skills li { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-sunken); }
+.robot-skills strong { font-size: 13.5px; color: var(--text); }
+.robot-skills span { font-size: 12.5px; color: var(--text-muted); line-height: 1.45; }
+.robot-parts { display: flex; flex-wrap: wrap; gap: 6px; }
+.robot-light { font-size: 12.5px; padding: 5px 10px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface-sunken); color: var(--text); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.robot-light:hover { border-color: var(--accent); color: var(--accent); }
+.robot-joints { margin-top: 16px; }
+.robot-joints summary { cursor: pointer; font-size: 13px; color: var(--text-muted); font-weight: 600; }
+.robot-joints ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.robot-joints li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.robot-joints .robot-light { font-family: var(--mono); font-size: 11.5px; }
+.joint-kind { font-size: 12px; color: var(--text-muted); }
+.robot-hint, .robot-empty { margin: 16px 0 0; font-size: 12.5px; color: var(--text-muted); }
+
+/* Moving the twin's furniture: the toggle beside the next step and the bar over the view. */
+.scene-actions .arrange-toggle {
+  display: inline-flex; align-items: center; padding: 8px 14px; border-radius: var(--radius);
+  font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+.scene-actions .arrange-toggle.arranging { border-color: var(--accent); color: var(--accent); }
+.arrange-bar {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 6;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  width: min(680px, calc(100% - 32px)); padding: 10px 12px; border-radius: var(--radius);
+  border: 1px solid var(--border-strong); background: var(--surface-raised); box-shadow: var(--shadow);
+}
+.arrange-bar[hidden] { display: none; }
+.arrange-message { flex: 1 1 260px; margin: 0; font-size: 13px; line-height: 1.45; color: var(--text); }
+.arrange-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.arrange-buttons button { font-size: 12.5px; padding: 5px 10px; }
+.arrange-buttons[hidden] { display: none; }

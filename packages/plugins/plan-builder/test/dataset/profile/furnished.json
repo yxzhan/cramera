@@ -1,0 +1,12 @@
+{
+  "formatVersion": "1.0",
+  "robot": "tracy",
+  "label": "Tracy",
+  "environment": "lab",
+  "templates": ["templates/park.json", "templates/cup_on_the_table.json"],
+  "simulatedScene": "scenes/cup_on_the_table.json",
+  "movableBodies": ["Table__*", "Seat__*", "table"],
+  "zones": [
+    {"id": "middle", "label": "Middle", "area": {"minX": 0.9, "maxX": 1.1, "minY": -0.1, "maxY": 0.1}}
+  ]
+}

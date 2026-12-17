@@ -1,11 +1,14 @@
 /**
  * The top bar every page of the viewer shares: the AICOR logo, one link per page (the
  * scene page, the navigation entries the plugins declare and the ontology page), the
- * build stamp and the switch between the colour themes.
+ * build stamp and the switch between the colour themes. A product built on cramera may
+ * name the pages it links (`ViewerInfoKey.NAVIGATION`); the others stay reachable by
+ * their address. A plugin's header module adds items of its own to the `HeaderSlot`s.
  */
 
 import {
   BuildKey,
+  HeaderSlot,
   NavigationGroup,
   NavigationKey,
   PageStorageKey,
@@ -186,9 +189,22 @@ export class PageLink {
 
 /**
  * @param {Object} info The viewer's information.
+ * @param {string} identity A page's identity: `SCENE_PAGE`, `ONTOLOGY_PAGE` or a
+ *   plugin's name.
+ * @returns {boolean} Whether the top bar links the page: always, unless the product
+ *   names the pages it links and this is none of them.
+ */
+export function pageShown(info, identity) {
+  const named = info[ViewerInfoKey.NAVIGATION];
+  return !Array.isArray(named) || named.includes(identity);
+}
+
+/**
+ * @param {Object} info The viewer's information.
  * @param {function(string): string} url The URL of a viewer route.
  * @returns {Array<PageLink>} The scene page's link, then one per plugin entry, ordered
- *   by group and title, then the ontology page's link.
+ *   by group and title, then the ontology page's link; of these, the ones the product
+ *   names, where it names any.
  */
 export function pageLinksOf(info, url) {
   const groups = Object.values(NavigationGroup);
@@ -208,17 +224,25 @@ export function pageLinksOf(info, url) {
         : new PageLink(name, entry[NavigationKey.TITLE], withPanel(viewer, name).href, name);
     }),
     new PageLink(ONTOLOGY_PAGE, ONTOLOGY_TITLE, url(ONTOLOGY_ROUTE), null),
-  ];
+  ].filter((link) => pageShown(info, link.identity));
 }
 
 /**
+ * @param {string} address The URL of a browser module.
+ * @returns {Promise<Object>} The module.
+ */
+const importModule = (address) => import(address);
+
+/**
  * @param {Object} info The viewer's information.
- * @returns {string} The viewer's version, with the commit and time of a published build.
+ * @returns {string} The viewer's version, with the commit and time of a published build
+ *   and the build of the deployment it runs in.
  */
 export function versionOf(info) {
   const build = info[ViewerInfoKey.BUILD];
   const stamp = build ? ` · ${build[BuildKey.COMMIT].slice(0, SHORT_COMMIT)} · ${build[BuildKey.BUILT_AT]}` : '';
-  return `v${info[ViewerInfoKey.VERSION] ?? '?'}${stamp}`;
+  const deployment = info[ViewerInfoKey.DEPLOYMENT] ? ` · build ${info[ViewerInfoKey.DEPLOYMENT]}` : '';
+  return `v${info[ViewerInfoKey.VERSION] ?? '?'}${stamp}${deployment}`;
 }
 
 // %% header
@@ -240,7 +264,25 @@ export class SiteHeader {
    * The identity of the page the header is on.
    * @type {string}
    */
+  #page;
+
+  /**
+   * The identity of the link marked as the current page.
+   * @type {string}
+   */
   #current;
+
+  /**
+   * The panel shown on this page, or null for none.
+   * @type {string|null}
+   */
+  #panel = null;
+
+  /**
+   * The links shown.
+   * @type {Array<PageLink>}
+   */
+  #links = [];
 
   /**
    * Shows a plugin's panel on this page instead of following its link, or null on a
@@ -268,19 +310,64 @@ export class SiteHeader {
   #logo;
 
   /**
+   * The link to the viewer's start page, holding the logo.
+   * @type {HTMLAnchorElement}
+   */
+  #brand;
+
+  /**
+   * The actions on the right: the build stamp and the theme switch.
+   * @type {HTMLElement}
+   */
+  #actions;
+
+  /**
+   * The theme switch.
+   * @type {HTMLElement}
+   */
+  #theme;
+
+  /**
+   * One element per `HeaderSlot`, made when the first header module is added.
+   * @type {Object<string, HTMLElement>|null}
+   */
+  #slots = null;
+
+  /**
+   * The names of the plugins whose header modules were added.
+   * @type {Set<string>}
+   */
+  #added = new Set();
+
+  /**
+   * Imports a browser module by its URL.
+   * @type {function(string): Promise<Object>}
+   */
+  #import;
+
+  /**
+   * Settles once the header modules of the last shown information added their items.
+   * @type {Promise<void>}
+   */
+  items = Promise.resolve();
+
+  /**
    * @param {HTMLElement} root The header element.
    * @param {function(string): string} url The URL of a viewer route.
    * @param {ThemeSetting} theme The page's theme.
    * @param {string} current The identity of the page the header is on.
    * @param {function(string): void|null} showPanel Shows a plugin's panel on this page,
    *   or null on a page without the scene's panels.
+   * @param {function(string): Promise<Object>} load Imports a browser module by its URL.
    */
-  constructor(root, url, theme, current, showPanel = null) {
+  constructor(root, url, theme, current, showPanel = null, load = importModule) {
     const document = root.ownerDocument;
     this.#root = root;
     this.#url = url;
+    this.#page = current;
     this.#current = current;
     this.#showPanel = showPanel;
+    this.#import = load;
     const brand = document.createElement('a');
     brand.className = 'brand';
     brand.href = url('/');
@@ -291,6 +378,7 @@ export class SiteHeader {
     logo.alt = AICOR_LOGO_TEXT;
     this.#logo = logo;
     brand.append(logo);
+    this.#brand = brand;
     this.#navigation = document.createElement('nav');
     this.#navigation.className = 'page-tabs';
     this.#navigation.setAttribute('aria-label', 'Pages');
@@ -301,7 +389,9 @@ export class SiteHeader {
     this.#version.id = 'viewer-version';
     this.#version.href = url(STATUS_PAGE);
     this.#version.title = 'Which build this is';
-    actions.append(this.#version, this.#themeSwitch(theme));
+    this.#theme = this.#themeSwitch(theme);
+    this.#actions = actions;
+    actions.append(this.#version, this.#theme);
     root.replaceChildren(brand, this.#navigation, actions);
   }
 
@@ -313,6 +403,8 @@ export class SiteHeader {
   show(info) {
     const document = this.#root.ownerDocument;
     const links = pageLinksOf(info, this.#url);
+    this.#links = links;
+    if (this.#panel !== null) this.#current = this.#panelPage();
     this.#navigation.replaceChildren(
       ...links.map((link) => {
         const anchor = document.createElement('a');
@@ -331,7 +423,68 @@ export class SiteHeader {
     );
     this.#version.textContent = versionOf(info);
     this.#logo.alt = info[ViewerInfoKey.LOGO_TEXT] ?? AICOR_LOGO_TEXT;
+    this.items = this.#addItems(info);
     return links;
+  }
+
+  /**
+   * Let each plugin's header module add its items, once per plugin.
+   * @param {Object} info The viewer's information.
+   * @returns {Promise<void>} Settles once every module added its items or failed.
+   */
+  async #addItems(info) {
+    const modules = (info[ViewerInfoKey.PLUGINS] ?? [])
+      .filter((plugin) => plugin[PluginKey.HEADER] && !this.#added.has(plugin[PluginKey.NAME]));
+    if (modules.length === 0) return;
+    const slots = this.#ensureSlots();
+    const context = { info, url: this.#url, page: this.#page };
+    await Promise.all(modules.map((plugin) => {
+      const name = plugin[PluginKey.NAME];
+      this.#added.add(name);
+      // A plugin whose header module fails adds nothing; the top bar and the other
+      // plugins' items stay, and the console says which plugin failed and why.
+      return this.#import(this.#url(plugin[PluginKey.HEADER]))
+        .then((module) => module.addHeaderItems(slots, context))
+        .catch((error) => console.error(`The header items of the plugin ${name} could not be added:`, error));
+    }));
+  }
+
+  /**
+   * @returns {Object<string, HTMLElement>} One element per `HeaderSlot`: the start slot
+   *   after the logo, the end slot before the theme switch.
+   */
+  #ensureSlots() {
+    if (this.#slots) return this.#slots;
+    const document = this.#root.ownerDocument;
+    const slot = (name) => {
+      const element = document.createElement('div');
+      element.className = `topbar-slot topbar-slot-${name}`;
+      element.dataset.slot = name;
+      return element;
+    };
+    this.#slots = { [HeaderSlot.START]: slot(HeaderSlot.START), [HeaderSlot.END]: slot(HeaderSlot.END) };
+    this.#root.replaceChildren(this.#brand, this.#slots[HeaderSlot.START], this.#navigation, this.#actions);
+    this.#actions.replaceChildren(this.#version, this.#slots[HeaderSlot.END], this.#theme);
+    return this.#slots;
+  }
+
+  /**
+   * Mark the link that shows a panel as the current page; a panel no link shows, such
+   * as the panel of a plugin whose link leads to a page of its own, leaves the page the
+   * header is on marked.
+   * @param {string|null} panel The identity of the panel shown, or null for none.
+   */
+  markPanel(panel) {
+    this.#panel = panel;
+    this.markCurrent(this.#panelPage());
+  }
+
+  /**
+   * @returns {string} The identity of the link that shows the shown panel, or of the
+   *   page the header is on when none does.
+   */
+  #panelPage() {
+    return this.#links.find((link) => link.panel !== null && link.panel === this.#panel)?.identity ?? this.#page;
   }
 
   /**

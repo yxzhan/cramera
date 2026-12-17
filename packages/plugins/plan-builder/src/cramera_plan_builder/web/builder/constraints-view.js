@@ -4,7 +4,18 @@
  */
 
 import { ConstraintRuleKey, PlanBuilderCatalogKey, StepConstraintKey } from '../../../protocol.js';
-import { DragKind, DragText, DomEvent, Elements, PlanAction } from './elements.js';
+import { DragKind, DragText, DomEvent, Elements, PlanAction, SteadyChildren } from './elements.js';
+
+/**
+ * What the field to write a sentence suggests: a sentence for no particular object.
+ */
+export const CONSTRAINT_PLACEHOLDER = 'e.g. Keep it upright';
+
+/**
+ * What the palette says when the robot's profile offers no sentence and lets the person
+ * write none.
+ */
+export const NO_SENTENCES = 'This robot offers no constraints.';
 
 /**
  * The storage key of the sentences a person wrote.
@@ -43,13 +54,24 @@ export class ConstraintSentences {
   #own;
 
   /**
+   * Whether the person may write sentences of their own.
+   * @type {boolean}
+   */
+  writable;
+
+  /**
    * @param {Array<Object>} rules The catalog's constraint rules.
    * @param {Storage} storage The browser's storage.
+   * @param {boolean} writable Whether the person may write sentences of their own; a
+   *   robot profile naming the sentences it offers offers those alone.
    */
-  constructor(rules, storage) {
+  constructor(rules, storage, writable = true) {
     this.#storage = storage;
-    this.#offered = rules.map((rule) => ({ [StepConstraintKey.TEXT]: rule[ConstraintRuleKey.SENTENCE], [StepConstraintKey.MONITOR_TYPE]: rule[ConstraintRuleKey.MONITOR_TYPE] }));
-    this.#own = JSON.parse(storage.getItem(SENTENCES_KEY) ?? '[]');
+    this.writable = writable;
+    // two rules may share a sentence, one per camera mount: it is offered once
+    const sentences = rules.filter((rule, index) => rules.findIndex((other) => other[ConstraintRuleKey.SENTENCE] === rule[ConstraintRuleKey.SENTENCE]) === index);
+    this.#offered = sentences.map((rule) => ({ [StepConstraintKey.TEXT]: rule[ConstraintRuleKey.SENTENCE], [StepConstraintKey.MONITOR_TYPE]: rule[ConstraintRuleKey.MONITOR_TYPE] }));
+    this.#own = writable ? JSON.parse(storage.getItem(SENTENCES_KEY) ?? '[]') : [];
   }
 
   /**
@@ -115,8 +137,9 @@ export class ConstraintsView {
   #sentences;
 
   /**
-   * Owns the listeners of the shown cards, replaced on every render.
-   * @type {Elements}
+   * The cards of the sentences, kept while they stay the same, so a drag started on one
+   * outlives a render.
+   * @type {SteadyChildren}
    */
   #shown;
 
@@ -142,46 +165,51 @@ export class ConstraintsView {
     this.#editor = editor;
     this.#sentences = sentences;
     this.#frame = new Elements(document);
-    this.#shown = new Elements(document);
     const elements = this.#frame;
     this.element = elements.create('div', 'constraints');
     this.#cards = elements.create('ul', 'sentences');
+    this.#shown = new SteadyChildren(this.#cards, document);
     const input = elements.input('text', PlanAction.CONSTRAINT_TEXT, () => {});
-    input.placeholder = 'Keep the milk upright';
+    input.placeholder = CONSTRAINT_PLACEHOLDER;
     const add = () => this.#add(input);
     elements.listen(input, DomEvent.KEY_DOWN, (event) => {
       if (event.key === ENTER) add();
     });
     const row = elements.create('div', 'button-row');
     row.append(input, elements.button('Add', PlanAction.ADD_CONSTRAINT, add));
-    this.element.append(this.#cards, row, this.#explanation());
+    // the page's button rows are laid out as flex boxes, which `hidden` does not hide
+    this.element.append(...[this.#cards, sentences.writable ? row : null, this.#explanation()].filter(Boolean));
   }
 
   /**
    * Show the sentences, each draggable onto a step.
    */
   render() {
-    this.#shown.dispose();
-    this.#shown = new Elements(this.#frame.document);
-    const elements = this.#shown;
-    this.#cards.replaceChildren(
-      ...this.#sentences.all().map((sentence) => {
-        const text = sentence[StepConstraintKey.TEXT];
-        const card = elements.create('li', 'sentence');
-        elements.draggable(card, DragText.of(DragKind.CONSTRAINT, text));
-        const badge = elements.create('span', sentence[StepConstraintKey.MONITOR_TYPE] ? 'badge' : 'badge unmatched', sentence[StepConstraintKey.MONITOR_TYPE] ?? NO_RULE);
-        card.append(elements.create('span', 'sentence-text', text), badge);
-        if (this.#sentences.isOwn(text)) {
-          card.append(
-            elements.button('×', PlanAction.REMOVE_CONSTRAINT, () => {
-              this.#sentences.remove(text);
-              this.render();
-            }),
-          );
-        }
-        return card;
-      }),
-    );
+    this.#shown.show((elements) => this.#cardsOf(elements));
+  }
+
+  /**
+   * @param {Elements} elements Make the cards and own their listeners.
+   * @returns {Array<HTMLElement>} The sentences' cards, or the note that none is offered.
+   */
+  #cardsOf(elements) {
+    if (this.#sentences.all().length === 0 && !this.#sentences.writable) return [elements.create('li', 'no-sentences', NO_SENTENCES)];
+    return this.#sentences.all().map((sentence) => {
+      const text = sentence[StepConstraintKey.TEXT];
+      const card = elements.create('li', 'sentence');
+      elements.draggable(card, DragText.of(DragKind.CONSTRAINT, text));
+      const badge = elements.create('span', sentence[StepConstraintKey.MONITOR_TYPE] ? 'badge' : 'badge unmatched', sentence[StepConstraintKey.MONITOR_TYPE] ?? NO_RULE);
+      card.append(elements.create('span', 'sentence-text', text), badge);
+      if (this.#sentences.isOwn(text)) {
+        card.append(
+          elements.button('×', PlanAction.REMOVE_CONSTRAINT, () => {
+            this.#sentences.remove(text);
+            this.render();
+          }),
+        );
+      }
+      return card;
+    });
   }
 
   /**
@@ -217,7 +245,7 @@ export class ConstraintsView {
       );
       table.append(row);
     }
-    details.append(table, elements.create('p', 'muted', 'A length in the sentence, such as 10 cm, sets the limit. The object is the one the sentence names, else the one its step acts on. Monitors are observed by the live publisher while the plan runs.'));
+    details.append(table, elements.create('p', 'muted', 'A length such as 10 cm sets the limit; without a named object, the step\'s object is meant.'));
     return details;
   }
 

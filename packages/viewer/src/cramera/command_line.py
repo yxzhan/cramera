@@ -10,6 +10,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,7 @@ from cramera.plugins import PluginLoader
 from cramera.remote_connection import connect, pipe
 from cramera.scenes import SceneCatalog, SceneDirectory, SceneSource
 from cramera.viewer_options import DEFAULT_PORT, Announcement, Option, Subcommand
+from cramera_protocol.viewer import EnvironmentVariable
 
 logger = logging.getLogger(__name__)
 """
@@ -97,6 +99,24 @@ class ViewerConfiguration:
     Whether the viewer ends once its standard input closes.
     """
 
+    deployment: Optional[str] = None
+    """
+    Which build of the deployment the viewer runs in, from
+    :attr:`EnvironmentVariable.DEPLOYMENT`; None outside a deployment.
+    """
+
+    navigation: Optional[List[str]] = None
+    """
+    The identities of the pages the top bar links, from
+    :attr:`EnvironmentVariable.NAVIGATION`; None for every page.
+    """
+
+    scene_panels: Optional[List[str]] = None
+    """
+    The identities of the side panels the scene page offers as tabs, from
+    :attr:`EnvironmentVariable.SCENE_PANELS`; None for every panel.
+    """
+
     @classmethod
     def from_arguments(
         cls,
@@ -157,6 +177,11 @@ class ViewerConfiguration:
             branding=branding,
             public_origin=public_origin,
             ends_with_input=parsed.lifeline,
+            deployment=(environment or {}).get(EnvironmentVariable.DEPLOYMENT),
+            navigation=identities_of(environment or {}, EnvironmentVariable.NAVIGATION),
+            scene_panels=identities_of(
+                environment or {}, EnvironmentVariable.SCENE_PANELS
+            ),
         )
 
     def scene_directories(self) -> List[SceneDirectory]:
@@ -183,6 +208,9 @@ class ViewerConfiguration:
             locations=self.locations,
             plugins=PluginLoader().load(),
             branding=self.branding,
+            deployment=self.deployment,
+            navigation=self.navigation,
+            scene_panels=self.scene_panels,
         )
         answerer = RequestAnswerer(router=application.router(), policy=self.policy())
         return HttpServer(
@@ -264,6 +292,21 @@ class ViewerConfiguration:
 # %% origins
 
 
+def identities_of(
+    environment: Mapping[str, str], variable: EnvironmentVariable
+) -> Optional[List[str]]:
+    """
+    :param environment: The environment variables.
+    :param variable: A variable naming identities separated by commas, such as
+        :attr:`EnvironmentVariable.NAVIGATION`.
+    :return: The identities it names, in its order, or None when it is unset.
+    """
+    named = environment.get(variable)
+    if named is None:
+        return None
+    return [identity.strip() for identity in named.split(",") if identity.strip()]
+
+
 def origin_of(address: str) -> Optional[str]:
     """
     :param address: An address naming an origin, such as ``https://example.org``.
@@ -308,8 +351,12 @@ def serve(arguments: Sequence[str]) -> None:
     """
     locations = DataLocations.from_environment(os.environ, Path.home())
     configuration = ViewerConfiguration.from_arguments(arguments, locations, os.environ)
-    stop_signals = {signal.SIGINT, signal.SIGTERM}
-    signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals)
+    # The stop signals are handled, not blocked: every thread started here and every
+    # process such a thread starts, such as a run on the real robot, would inherit a
+    # blocked signal, and a run blocking SIGTERM ignored its Stop.
+    stopped = threading.Event()
+    for stop_signal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(stop_signal, lambda *received: stopped.set())
     if configuration.ends_with_input:
         Lifeline(sys.stdin.fileno()).watch()
     try:
@@ -328,7 +375,7 @@ def serve(arguments: Sequence[str]) -> None:
         configuration.announce_network(server)
         if configuration.open_browser:
             webbrowser.open(server.url())
-        signal.sigwait(stop_signals)
+        stopped.wait()
     finally:
         server.stop()
 

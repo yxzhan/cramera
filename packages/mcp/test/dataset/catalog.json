@@ -1,0 +1,475 @@
+{
+  "liveUrl": "http://127.0.0.1:8813",
+  "environments": [
+    {
+      "name": "demo_lab",
+      "robot": "",
+      "environment": "Demo lab",
+      "task": "A lab with a work table"
+    }
+  ],
+  "objects": [
+    {
+      "id": "aicor/objects/containers/rail_tote/model.urdf",
+      "name": "Rail tote",
+      "description": "A small-load tote, 20 x 30 x 20 cm, 0.71 kg, with a flat handle bar across its top that a gripper holds from above, its fingers on the bar's flat faces. Its floor is a part of its own, so a hand setting a part down may touch the floor, never the walls.",
+      "group": "Containers",
+      "container": true
+    },
+    {
+      "id": "aicor/objects/cubes/blue_cube/model.urdf",
+      "name": "Blue cube",
+      "description": "A blue wooden cube of 5 cm edge, 50 g; the robot takes it from above.",
+      "group": "Cubes"
+    },
+    {
+      "id": "aicor/objects/cubes/red_cube/model.urdf",
+      "name": "Red cube",
+      "description": "A red wooden cube of 5 cm edge, 50 g; the robot takes it from above.",
+      "group": "Cubes"
+    },
+    {
+      "id": "aicor/objects/cubes/yellow_cube/model.urdf",
+      "name": "Yellow cube",
+      "description": "A yellow wooden cube of 5 cm edge, 50 g; the robot takes it from above.",
+      "group": "Cubes"
+    },
+    {
+      "id": "aicor/objects/tools/phillips_screwdriver/model.urdf",
+      "name": "Phillips screwdriver",
+      "description": "A PH2 screwdriver, 19 cm long, 80 g, lying flat. The robot takes it from above across the middle of its handle.",
+      "group": "Hand tools"
+    },
+    {
+      "id": "aicor/objects/tools/socket_bolt_m8/model.urdf",
+      "name": "Socket head bolt M8",
+      "description": "A socket head bolt (cap screw) M8 x 18, 2.6 cm long, 14 g, standing on its head. The robot takes it from above around its shank.",
+      "group": "Fasteners"
+    }
+  ],
+  "actions": [
+    {
+      "name": "detect",
+      "module": "coraplex.robot_plans.actions.core.misc",
+      "label": "Detect",
+      "group": "core",
+      "documentation": "Detects an object and writes the pose it is seen at into the world.",
+      "fields": [
+        {
+          "name": "object_sem_annotation",
+          "label": "object sem annotation",
+          "kind": "enum",
+          "required": false,
+          "enumType": "object_type",
+          "members": ["object", "block"],
+          "savedMembers": {
+            "OBJECT": "object",
+            "BLOCK": "block"
+          },
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "The type of the object that should be detected, only considered if technique is\nequal to Type."
+        },
+        {
+          "name": "region",
+          "label": "detection box",
+          "kind": "region",
+          "required": false,
+          "members": [],
+          "savedMembers": {},
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "The box in which the object should be detected, None for the box around the robot's\nbase that :attr:`default_detection_distance` spans."
+        },
+        {
+          "name": "color",
+          "label": "color",
+          "kind": "enum",
+          "required": false,
+          "enumType": "color",
+          "members": ["red", "yellow", "green", "cyan", "blue", "magenta", "white", "black", "grey"],
+          "savedMembers": {
+            "RED": "red",
+            "YELLOW": "yellow",
+            "GREEN": "green",
+            "CYAN": "cyan",
+            "BLUE": "blue",
+            "MAGENTA": "magenta",
+            "WHITE": "white",
+            "BLACK": "black",
+            "GREY": "grey"
+          },
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "The color the object is seen in, None for any color."
+        }
+      ],
+      "hidden": [
+        {
+          "name": "attributes",
+          "type": "list[str]"
+        }
+      ],
+      "available": true,
+      "savedAs": ["DetectAction"]
+    },
+    {
+      "name": "navigate",
+      "module": "coraplex.robot_plans.actions.core.navigation",
+      "label": "Navigate",
+      "group": "core",
+      "documentation": "Navigates the Robot to a position.",
+      "fields": [
+        {
+          "name": "target_location",
+          "label": "planar goal pose",
+          "kind": "pose",
+          "required": true,
+          "members": [],
+          "savedMembers": {},
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "Where the robot's base ends up on the floor, and which way the robot faces, given as\nthe heading of the pose."
+        }
+      ],
+      "hidden": [],
+      "available": true,
+      "savedAs": ["NavigateAction"]
+    },
+    {
+      "name": "park_arms",
+      "module": "coraplex.robot_plans.actions.core.robot_body",
+      "label": "Park Arms",
+      "group": "core",
+      "documentation": "Park the arms of the robot.",
+      "fields": [],
+      "hidden": [],
+      "available": true,
+      "savedAs": ["ParkArmsAction"]
+    },
+    {
+      "name": "pick_up",
+      "module": "coraplex.robot_plans.actions.core.pick_up",
+      "label": "Pick Up",
+      "group": "core",
+      "documentation": "Let the robot pick up an object: take hold of it and lift it clear of its support.",
+      "fields": [
+        {
+          "name": "grasp",
+          "label": "grasp candidate",
+          "kind": "body",
+          "required": true,
+          "members": [],
+          "savedMembers": {},
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "The grasp to take hold by."
+        }
+      ],
+      "hidden": [],
+      "available": true,
+      "savedAs": ["PickUpAction"]
+    },
+    {
+      "name": "place",
+      "module": "coraplex.robot_plans.actions.core.placing",
+      "label": "Place",
+      "group": "core",
+      "documentation": "Puts down :attr:`graspable`, which :attr:`arm` holds, so that it ends up at\n:attr:`goal_pose` however it is held.",
+      "fields": [
+        {
+          "name": "target_location",
+          "label": "goal pose",
+          "kind": "pose",
+          "required": true,
+          "members": [],
+          "savedMembers": {},
+          "acceptsSurface": true,
+          "derivedFrom": [],
+          "documentation": "The pose this node brings what it moves to."
+        },
+        {
+          "name": "object_designator",
+          "label": "graspable",
+          "kind": "body",
+          "required": true,
+          "members": [],
+          "savedMembers": {},
+          "acceptsSurface": false,
+          "derivedFrom": [],
+          "documentation": "The object acted on."
+        }
+      ],
+      "hidden": [],
+      "available": true,
+      "savedAs": ["PlaceAction"]
+    }
+  ],
+  "profile": {
+    "robot": "franka_mobile_fr3_duo",
+    "label": "Franka Mobile FR3 Duo",
+    "environment": "demo_lab",
+    "skills": [
+      {
+        "id": "navigate",
+        "label": "Navigate",
+        "action": "navigate",
+        "values": {},
+        "fields": ["target_location"],
+        "documentation": "Drives to a pose on the floor and stops there, facing the way the pose's x-axis points.",
+        "notCheckedInSimulation": "",
+        "realRobotTopics": []
+      },
+      {
+        "id": "park_arms",
+        "label": "Park arms",
+        "action": "park_arms",
+        "values": {
+          "arms": "both"
+        },
+        "fields": [],
+        "documentation": "Folds both arms up and back over the base, clear of the table, as before driving.",
+        "notCheckedInSimulation": "",
+        "realRobotTopics": []
+      },
+      {
+        "id": "detect",
+        "label": "Detect",
+        "action": "detect",
+        "values": {
+          "technique": "types",
+          "object_sem_annotation": "block",
+          "region": {
+            "kind": "table"
+          }
+        },
+        "fields": ["region", "object_sem_annotation", "color"],
+        "documentation": "Looks with the head camera for an object of a kind and color in a region of the table; later steps can act on what it finds.",
+        "notCheckedInSimulation": "",
+        "realRobotTopics": []
+      },
+      {
+        "id": "pick",
+        "label": "Pick",
+        "action": "pick_up",
+        "values": {
+          "arm": "automatic"
+        },
+        "fields": ["grasp"],
+        "documentation": "Grasps an object from above with the arm that reaches it and lifts it off the table.",
+        "notCheckedInSimulation": "",
+        "realRobotTopics": []
+      },
+      {
+        "id": "place",
+        "label": "Place",
+        "action": "place",
+        "values": {
+          "arm": "automatic"
+        },
+        "fields": ["object_designator", "target_location"],
+        "documentation": "Puts the held object down into a zone, on top of another object or at a marker dragged across the table.",
+        "notCheckedInSimulation": "",
+        "realRobotTopics": []
+      }
+    ],
+    "executors": {
+      "perform": "kinematic",
+      "simulate": "physics"
+    },
+    "zones": [
+      {
+        "id": "left_tray",
+        "label": "Left tray",
+        "area": {
+          "minX": 0.92,
+          "maxX": 1.02,
+          "minY": 0.2,
+          "maxY": 0.32
+        }
+      },
+      {
+        "id": "center",
+        "label": "Center",
+        "area": {
+          "minX": 0.92,
+          "maxX": 1.02,
+          "minY": -0.06,
+          "maxY": 0.06
+        }
+      },
+      {
+        "id": "right_tray",
+        "label": "Right tray",
+        "area": {
+          "minX": 0.92,
+          "maxX": 1.02,
+          "minY": -0.32,
+          "maxY": -0.2
+        }
+      }
+    ]
+  },
+  "templates": [
+    {
+      "id": "kitting",
+      "plan": {
+        "name": "kitting",
+        "formatVersion": "1.4",
+        "task": "Kitting: put the screwdriver and the two bolts into the tote.",
+        "environment": "demo_lab",
+        "robots": [
+          {
+            "id": "robot_1",
+            "model": "franka_mobile_fr3_duo",
+            "label": "Franka Mobile FR3 Duo",
+            "pose": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            "jointPositions": {},
+            "heldObjects": {},
+            "steps": [
+              {
+                "id": "step_1",
+                "action": "park_arms",
+                "skill": "park_arms",
+                "values": {
+                  "arms": "both"
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_2",
+                "action": "pick_up",
+                "skill": "pick",
+                "values": {
+                  "grasp": "screwdriver",
+                  "arm": "automatic"
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_3",
+                "action": "place",
+                "skill": "place",
+                "values": {
+                  "arm": "automatic",
+                  "object_designator": "screwdriver",
+                  "target_location": {
+                    "placement": "into",
+                    "object": "tote"
+                  }
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_4",
+                "action": "pick_up",
+                "skill": "pick",
+                "values": {
+                  "grasp": "bolt",
+                  "arm": "automatic"
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_5",
+                "action": "place",
+                "skill": "place",
+                "values": {
+                  "arm": "automatic",
+                  "object_designator": "bolt",
+                  "target_location": {
+                    "placement": "into",
+                    "object": "tote"
+                  }
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_6",
+                "action": "pick_up",
+                "skill": "pick",
+                "values": {
+                  "grasp": "second_bolt",
+                  "arm": "automatic"
+                },
+                "constraints": []
+              },
+              {
+                "id": "step_7",
+                "action": "place",
+                "skill": "place",
+                "values": {
+                  "arm": "automatic",
+                  "object_designator": "second_bolt",
+                  "target_location": {
+                    "placement": "into",
+                    "object": "tote"
+                  }
+                },
+                "constraints": []
+              }
+            ]
+          }
+        ],
+        "selectedRobot": "robot_1",
+        "objects": [
+          {
+            "id": "tote",
+            "model": "aicor/objects/containers/rail_tote/model.urdf",
+            "pose": [0.95, -0.22, 0.817, 0.0, 0.0, 0.0, 1.0]
+          },
+          {
+            "id": "screwdriver",
+            "model": "aicor/objects/tools/phillips_screwdriver/model.urdf",
+            "pose": [0.82, 0.12, 0.817, 0.0, 0.0, 0.0, 1.0]
+          },
+          {
+            "id": "bolt",
+            "model": "aicor/objects/tools/socket_bolt_m8/model.urdf",
+            "pose": [0.95, 0.04, 0.817, 0.0, 0.0, 0.0, 1.0]
+          },
+          {
+            "id": "second_bolt",
+            "model": "aicor/objects/tools/socket_bolt_m8/model.urdf",
+            "pose": [0.95, 0.2, 0.817, 0.0, 0.0, 0.0, 1.0]
+          }
+        ]
+      }
+    }
+  ],
+  "twin": {
+    "name": "three_cubes",
+    "formatVersion": "1.3",
+    "task": "The simulated scene: three cubes on the table.",
+    "environment": "demo_lab",
+    "robots": [
+      {
+        "id": "robot_1",
+        "model": "franka_mobile_fr3_duo",
+        "label": "Franka Mobile FR3 Duo",
+        "pose": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        "jointPositions": {},
+        "heldObjects": {},
+        "steps": []
+      }
+    ],
+    "selectedRobot": "robot_1",
+    "objects": [
+      {
+        "id": "red_cube",
+        "model": "aicor/objects/cubes/red_cube/model.urdf",
+        "pose": [0.82, 0.15, 0.842, 0.0, 0.0, 0.0, 1.0]
+      },
+      {
+        "id": "yellow_cube",
+        "model": "aicor/objects/cubes/yellow_cube/model.urdf",
+        "pose": [0.82, 0.27, 0.842, 0.0, 0.0, 0.0, 1.0]
+      },
+      {
+        "id": "blue_cube",
+        "model": "aicor/objects/cubes/blue_cube/model.urdf",
+        "pose": [0.82, -0.2, 0.842, 0.0, 0.0, 0.0, 1.0]
+      }
+    ]
+  }
+}

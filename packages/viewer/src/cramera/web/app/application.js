@@ -23,12 +23,14 @@ import {
   RecordingStatusKey,
   SceneKey,
   ViewerEvent,
+  ViewerInfoKey,
   ViewerRoute,
 } from '../protocol.js';
 import { PlaybackClock } from '../playback/playback-clock.js';
 import { saveVideo, VideoRecording } from '../playback/video-recording.js';
 import { LOST_NOTE, TimelineView, WAITING_NOTE } from '../playback/timeline-view.js';
 import { DetailsPanel } from '../panels/details-panel.js';
+import { KnowledgePanel, KnowledgePanelName } from '../panels/knowledge-panel.js';
 import { PerceptionPanel } from '../panels/perception-panel.js';
 import { QueryStepActions, QueryStepsPanel } from '../panels/query-steps-panel.js';
 import { ResolutionActions, ResolutionsPanel } from '../panels/resolutions-panel.js';
@@ -48,16 +50,16 @@ import { FrameAxes, framesOf } from '../scene/frame-axes.js';
 import { ObjectLabels } from '../scene/object-labels.js';
 import { SceneLighting } from '../scene/scene-lighting.js';
 import { SceneLoader } from '../scene/scene-loader.js';
-import { DEFAULT_LIVE_ADDRESS, LiveClient, readAddressOf } from '../live/live-client.js';
+import { DEFAULT_LIVE_ADDRESS, LiveClient, readAddressOf, topicPrefixOf } from '../live/live-client.js';
 import { LiveListener, LiveSession } from '../live/live-session.js';
 import { LiveActions, LiveBadge, LiveBadgeState, LivePanel } from '../panels/live-panel.js';
 import { CameraGlide, focusBounds, RegionOutlines } from '../scene/scene-focus.js';
-import { SceneHighlights } from '../scene/scene-highlights.js';
+import { partLinks, SceneHighlights } from '../scene/scene-highlights.js';
 import { ScenePicking } from '../scene/scene-picking.js';
 import { SceneView } from '../scene/scene-view.js';
 import { FirstGestureFullscreen } from './fullscreen.js';
 import { KeyboardShortcuts, PlaybackActions } from './keyboard-shortcuts.js';
-import { PluginContext, PluginModules } from './plugin-modules.js';
+import { PluginContext, PluginModules, WorldOffers } from './plugin-modules.js';
 import { ontologyAddress } from './ontology-page.js';
 import { ONTOLOGY_ROUTE, SCENE_PAGE, SiteHeader, ThemeSetting } from './site-header.js';
 import { RememberedView, ViewMemory } from './view-memory.js';
@@ -67,6 +69,11 @@ import { RememberedView, ViewMemory } from './view-memory.js';
  * the Layers overlay starts folded so it does not cover the 3D view.
  */
 const NARROW_SCREEN = '(max-width: 900px)';
+
+/**
+ * The class of the scene picker while a product's page follows an offered world.
+ */
+const OFFERED_WORLD_CLASS = 'beside-offered-world';
 
 /**
  * The style property holding the colour of the 3D view's backdrop.
@@ -129,6 +136,11 @@ export class PageElements {
      * @type {HTMLElement}
      */
     this.picker = document.getElementById('scene-picker');
+    /**
+     * The scene card's place for the next steps plugins offer.
+     * @type {HTMLElement|null}
+     */
+    this.sceneActions = document.getElementById('scene-actions');
     /**
      * The Layers overlay of the 3D view.
      * @type {HTMLElement}
@@ -275,6 +287,12 @@ export class Application {
   #details;
 
   /**
+   * The Knowledge panel.
+   * @type {KnowledgePanel}
+   */
+  #knowledge;
+
+  /**
    * The Scene graph panel.
    * @type {SceneGraphPanel}
    */
@@ -413,6 +431,19 @@ export class Application {
   #liveBadge;
 
   /**
+   * Whether a product named the scene's panels; its people see the 3D view first, with
+   * the Layers overlay folded.
+   * @type {boolean}
+   */
+  #panelsNamed = false;
+
+  /**
+   * The world a plugin offered that the page follows, or null.
+   * @type {import('./plugin-modules.js').WorldOffer|null}
+   */
+  #offer = null;
+
+  /**
    * The connection to a live publisher, or null while none is wanted.
    * @type {LiveSession|null}
    */
@@ -436,6 +467,12 @@ export class Application {
    * @type {{setInterval: Function, clearInterval: Function, setTimeout: Function, clearTimeout: Function}}
    */
   #timers;
+
+  /**
+   * Makes a stream of the viewer's updates, or null.
+   * @type {(function(): import('../core/updates.js').UpdateStream)|null}
+   */
+  #updates = null;
 
   /**
    * The scene picker's choice, once the scenes are known.
@@ -481,10 +518,14 @@ export class Application {
    * @param {function(string, Object=): Promise<Response>} fetch Fetches a URL.
    * @param {{setInterval: Function, clearInterval: Function}} timers Starts and stops timers.
    * @param {Storage|null} storage The browser's local storage, or null where it is refused.
+   * @param {(function(): import('../core/updates.js').UpdateStream)|null} updates Makes a
+   *   stream of the viewer's updates, which a followed publisher's parts arrive in;
+   *   null to poll every publisher.
    * @param {ViewMemory} memory What the tab remembers of the scene page.
    */
-  constructor(elements, api, location, history, fetch, timers, storage, memory = new ViewMemory(null)) {
+  constructor(elements, api, location, history, fetch, timers, storage, updates = null, memory = new ViewMemory(null)) {
     this.#elements = elements;
+    this.#updates = updates;
     this.#memory = memory;
     this.#fetch = fetch;
     this.#timers = timers;
@@ -501,13 +542,14 @@ export class Application {
     this.#querySlot = new QuerySlot(elements.querySlot, storage);
     new PaneSplit(elements.split, elements.divider, COLUMNS, storage);
     new PaneSplit(elements.column, elements.rowDivider, ROWS, storage);
-    this.#panels.onShow((panel) => this.#header.markCurrent(panel && !this.#panels.tabbed(panel) ? panel : SCENE_PAGE));
+    this.#panels.onShow((panel) => this.#header.markPanel(panel && !this.#panels.tabbed(panel) ? panel : null));
     elements.popOut.addEventListener('click', () => {
       // the popped-out window starts with a copy of this tab's memory
       this.rememberView();
       window.open(sceneAlone(this.#location.href).href, '_blank', 'popup');
     });
     this.#details = new DetailsPanel(elements.document);
+    this.#knowledge = new KnowledgePanel(elements.document);
     this.#sceneGraph = new SceneGraphPanel(elements.document, this.bus, (path) => ontologyAddress(api.url(ONTOLOGY_ROUTE), path));
     this.#perception = new PerceptionPanel(elements.document, this.bus);
     this.#segmind = new SegmindPanel(elements.document, this.bus, (marks) => this.#timeline.showEventMarks(marks));
@@ -556,14 +598,19 @@ export class Application {
     this.#status.loading('Loading scenes…');
     const [info, index] = await Promise.all([this.#api.info(), this.#api.scenes()]);
     this.#header.show(info);
+    this.#panels.limitTabs(info[ViewerInfoKey.SCENE_PANELS] ?? null);
+    this.#panelsNamed = Boolean(info[ViewerInfoKey.SCENE_PANELS]);
     const layout = layoutOf(this.#location.href);
     if (layout) this.#elements.document.documentElement.dataset.layout = layout;
     if (fullscreenOf(this.#location.href)) new FirstGestureFullscreen(this.#elements.document);
     this.#remembered = this.#memory.recall();
     const wanted = robotTaskOf(this.#location.href);
+    const named = sceneOf(this.#location.href);
     // a robot task picks its newest bundle itself; the remembered view continues if it is that one
-    const requested = sceneOf(this.#location.href) ?? (wanted ? null : this.#remembered?.scene);
+    const requested = named ?? (wanted ? null : this.#remembered?.scene);
     const choice = new SceneChoice(index, requested, wanted);
+    // what the address names is shown before a world a plugin offers
+    const chosen = (Boolean(named) && choice.scene === named) || (Boolean(wanted) && !choice.missed);
     const liveAddress = liveAddressOf(this.#location.href);
     this.#index = index;
     this.#choice = choice;
@@ -588,10 +635,10 @@ export class Application {
     this.#glide = new CameraGlide(this.#view);
     this.#picking = new ScenePicking(this.#view, this.bus, (box, point) => this.#glide.glideOnto(box, point));
     this.#highlights = new SceneHighlights(this.#view);
-    this.bus.subscribe(ViewerEvent.ENTITY_HIGHLIGHTED, (keys) => this.#highlights.show(keys ?? []));
+    this.bus.subscribe(ViewerEvent.ENTITY_HIGHLIGHTED, (keys) => this.#highlights.show(partLinks(this.#scene?.description, keys ?? [])));
     this.#regions = new RegionOutlines(this.#view);
     this.bus.subscribe(ViewerEvent.REGIONS_OUTLINED, (outlines) => this.#regions.show(outlines ?? []));
-    this.bus.subscribe(ViewerEvent.FOCUS_REQUESTED, (keys) => this.#glide.glideTo(focusBounds(this.#view.content, this.#regions.group, keys ?? [])));
+    this.bus.subscribe(ViewerEvent.FOCUS_REQUESTED, (keys) => this.#glide.glideTo(focusBounds(this.#view.content, this.#regions.group, partLinks(this.#scene?.description, keys ?? []))));
     this.bus.subscribe(ViewerEvent.ENTITY_SELECTED, (selection) => {
       this.#details.showSelection(selection);
       this.#sceneGraph.reveal(selection);
@@ -610,15 +657,35 @@ export class Application {
       ),
     );
     this.#view.start((seconds) => this.#tick(seconds));
-    const context = new PluginContext(this.bus, this.#panels, this.#api, this.#view, this.#querySlot, info, this.#offers);
+    const context = new PluginContext(this.bus, this.#panels, this.#api, this.#view, this.#querySlot, info, new WorldOffers(), this.#elements.sceneActions, this.#knowledge, this.#offers);
+    this.#panels.add(this.#knowledge.panel);
+    if ((info[ViewerInfoKey.SCENE_PANELS] ?? []).includes(KnowledgePanelName.IDENTITY)) this.#dockQuerySlot();
     await new PluginModules(importModule).register(info, context, (module) => this.#api.url(module));
+    this.#knowledge.addClasses();
     for (const part of [this.#sceneGraph, this.#perception, this.#segmind, this.#resolutions, this.#querySteps, this.#details, this.#livePanel]) this.#panels.add(part.panel);
     const panel = panelOf(this.#location.href);
     if (panel && this.#panels.identifiers().includes(panel)) this.#panels.show(panel);
-    if (liveAddress) this.connectLive(liveAddress, wanted);
-    else if (!choice.scene) this.#showNothingSaved();
+    else this.#panels.showFirst();
+    if (liveAddress) {
+      this.connectLive(liveAddress, null, wanted);
+      return;
+    }
+    if (!chosen) {
+      // the address names no scene: a world a plugin offers, such as the deployment's
+      // twin, comes before the scenes directories' bundles and the remembered view
+      this.#status.loading('Looking for the world to show…');
+      const offered = await context.worlds.first();
+      if (offered) {
+        // a world still being built is waited for, not asked for each second
+        this.#status.loading(offered.waiting);
+        await offered.published();
+        this.connectLive(offered.address, offered);
+        return;
+      }
+    }
+    if (!choice.scene) this.#showNothingSaved();
     else await this.show(choice.scene);
-    if (!liveAddress && choice.missed && this.#scene?.name === choice.scene) {
+    if (choice.missed && this.#scene?.name === choice.scene) {
       this.#status.ready(`No scene shows ${describeRobotTask(wanted)}; showing ${choice.scene}`);
     }
   }
@@ -684,7 +751,8 @@ export class Application {
     }
     const name = this.#scene.name;
     const missing = this.#scene.missingFiles().length;
-    this.#status.ready(missing ? `Showing ${name}; ${missing} files could not be loaded (see Details)` : `Showing ${name}`);
+    const shown = this.#offer?.following ?? `Showing ${name}`;
+    this.#status.ready(missing ? `${shown}; ${missing} files could not be loaded (see Details)` : shown);
   }
 
   /**
@@ -781,13 +849,23 @@ export class Application {
    * view it remembered, so the scene page opened again does not go back to the scene
    * shown before the run.
    * @param {string} address The publisher's address.
+   * @param {import('./plugin-modules.js').WorldOffer|null} offer The world a plugin
+   *   offered, whose texts the page shows and whose address it leaves out of its own,
+   *   so a reload asks the plugin again; null for a publisher the person chose.
    * @param {Object|null} wanted The robot task whose run to show, by `RobotTaskKey`, or
    *   null to show whatever runs.
    */
-  connectLive(address, wanted = null) {
+  connectLive(address, offer = null, wanted = null) {
     this.disconnectLive();
+    this.#offer = offer;
+    // a product's people look at the offered world, not at a choice of recordings
+    this.#elements.picker.classList.toggle(OFFERED_WORLD_CLASS, Boolean(offer) && this.#panelsNamed);
     this.#memory.forget();
-    const client = new LiveClient(this.#fetch, readAddressOf(address, this.#api.url(ViewerRoute.LIVE_RELAY)));
+    const relay = this.#api.url(ViewerRoute.LIVE_RELAY);
+    const client = new LiveClient(this.#fetch, readAddressOf(address, relay));
+    // the stream follows the default publisher, which the viewer relays, and a plugin's
+    const topics = topicPrefixOf(address, relay, offer?.topics ?? null);
+    const updates = topics !== null && this.#updates ? this.#updates() : null;
     this.#live = new LiveSession(
       client,
       this.#timers,
@@ -811,14 +889,17 @@ export class Application {
         (info) => this.#showOtherRun(info, address, wanted),
         (checks) => this.#showCollisionChecks(checks),
       ),
+      undefined,
+      updates,
+      topics ?? '',
       wanted,
     );
     this.#liveAddress = address;
     this.#livePanel.showConnecting(true, null, address);
-    this.#liveBadge.show(LiveBadgeState.CONNECTING, address);
-    this.#timeline.setLive(true, WAITING_NOTE);
-    this.#status.loading(wanted ? `Waiting for a run of ${describeRobotTask(wanted)} at ${address}…` : `Waiting for the live publisher at ${address}…`);
-    this.#history.replaceState(null, '', withLive(this.#location.href, address, wanted));
+    this.#showBadge(LiveBadgeState.CONNECTING, address);
+    this.#timeline.setLive(true, offer?.waiting ?? WAITING_NOTE);
+    this.#status.loading(offer?.waiting ?? (wanted ? `Waiting for a run of ${describeRobotTask(wanted)} at ${address}…` : `Waiting for the live publisher at ${address}…`));
+    if (!offer) this.#history.replaceState(null, '', withLive(this.#location.href, address, wanted));
     this.#live.start();
   }
 
@@ -840,6 +921,8 @@ export class Application {
     if (!this.#live) return;
     this.#live.stop();
     this.#live = null;
+    this.#offer = null;
+    this.#elements.picker.classList.remove(OFFERED_WORLD_CLASS);
     this.#liveAddress = null;
     this.#resolutions.stop();
     this.#querySteps.stop();
@@ -901,19 +984,28 @@ export class Application {
    */
   #showLiveConnection(info) {
     const connected = Boolean(this.#live && info);
-    this.#timeline.setSaveOffered(connected && (info[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.RECORDING));
+    this.#timeline.setSaveOffered(connected && !this.#offer && (info[LiveInfoKey.CAPABILITIES] ?? []).includes(Capability.RECORDING));
     if (!this.#live) {
       this.#liveBadge.show(LiveBadgeState.OFF);
       this.#timeline.setLive(false);
       return;
     }
-    this.#liveBadge.show(connected ? LiveBadgeState.LIVE : LiveBadgeState.LOST);
-    this.#timeline.setLive(true, connected ? undefined : LOST_NOTE);
+    this.#showBadge(connected ? LiveBadgeState.LIVE : LiveBadgeState.LOST);
+    const offer = this.#offer;
+    this.#timeline.setLive(true, connected ? offer?.following : (offer?.ended ?? LOST_NOTE));
     this.#livePanel.showConnecting(true, info);
     this.#elements.statusLine.dataset.live = String(Boolean(info));
-    if (!info) this.#status.ready('The live publisher does not answer; showing the last state.');
-    else if (this.#live.showsScene) this.#status.ready(`The live publisher at ${this.#liveAddress} answers again.`);
-    else this.#status.loading(`Connected to the live publisher at ${this.#liveAddress}; waiting for the bundle of its world…`);
+    if (!info) this.#status.ready(this.#offer?.ended ?? 'The live publisher does not answer; showing the last state.');
+    else if (this.#live.showsScene) this.#status.ready(this.#offer?.following ?? `The live publisher at ${this.#liveAddress} answers again.`);
+    else this.#status.loading(this.#offer?.waiting ?? `Connected to the live publisher at ${this.#liveAddress}; waiting for the bundle of its world…`);
+  }
+
+  /**
+   * @param {string} state The `LiveBadgeState` of the followed publisher.
+   * @param {string=} address Its address.
+   */
+  #showBadge(state, address) {
+    this.#liveBadge.show(this.#offer && !this.#offer.badged ? LiveBadgeState.OFF : state, address);
   }
 
   /**
@@ -1016,6 +1108,17 @@ export class Application {
   }
 
   /**
+   * Move the query slot into the Knowledge panel, as a product naming the scene's
+   * panels and the Knowledge panel among them wants: the questions and the graphs are
+   * one panel, and the side column holds the tabs only.
+   */
+  #dockQuerySlot() {
+    this.#knowledge.dock(this.#elements.querySlot);
+    this.#elements.rowDivider.hidden = true;
+    this.#elements.column.dataset.querySlot = 'docked';
+  }
+
+  /**
    * @param {SceneView} view The 3D view the overlay's switches change.
    */
   #addLayers(view) {
@@ -1036,7 +1139,7 @@ export class Application {
       ],
       (key) => this.bus.publish(ViewerEvent.ENTITY_HIGHLIGHTED, [key]),
     );
-    this.#layers.setFolded(this.#elements.document.defaultView.matchMedia(NARROW_SCREEN).matches);
+    this.#layers.setFolded(this.#elements.document.defaultView.matchMedia(NARROW_SCREEN).matches || this.#panelsNamed);
   }
 
   /**

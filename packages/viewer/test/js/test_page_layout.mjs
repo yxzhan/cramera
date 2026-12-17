@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
-import { ONTOLOGY_PAGE, ONTOLOGY_ROUTE, ONTOLOGY_TITLE, SCENE_PAGE, SiteHeader, ThemeSetting, localStorageOf, pageLinksOf, versionOf } from '../../src/cramera/web/app/site-header.js';
+import { ONTOLOGY_PAGE, ONTOLOGY_ROUTE, ONTOLOGY_TITLE, SCENE_PAGE, SiteHeader, ThemeSetting, localStorageOf, pageLinksOf, pageShown, versionOf } from '../../src/cramera/web/app/site-header.js';
 import { fullscreenOf, layoutOf, panelOf, sceneAlone, withPanel } from '../../src/cramera/web/core/scene-address.js';
 import { FirstGestureFullscreen, FULLSCREEN_GESTURES } from '../../src/cramera/web/app/fullscreen.js';
 import { QuerySlot, SlotPanel, SlotTaken } from '../../src/cramera/web/panels/query-slot.js';
@@ -9,6 +10,7 @@ import { COLUMNS, PaneSplit, ROWS } from '../../src/cramera/web/app/pane-split.j
 import { RememberedView, ViewMemory } from '../../src/cramera/web/app/view-memory.js';
 import {
   BuildKey,
+  HeaderSlot,
   NavigationGroup,
   NavigationKey,
   PageLayout,
@@ -63,6 +65,88 @@ test('the ontology is a page of the viewer\'s own', () => {
   assert.equal(ontology.panel, null);
 });
 
+test('a product that names its pages gets only those links, in the usual order', () => {
+  const info = { ...INFO, [ViewerInfoKey.NAVIGATION]: ['plan-builder', SCENE_PAGE] };
+  assert.deepEqual(pageLinksOf(info, url).map((link) => link.title), ['Scene', 'Plan Builder']);
+  assert.deepEqual(pageLinksOf({ ...INFO, [ViewerInfoKey.NAVIGATION]: null }, url).map((link) => link.title), ['Scene', 'Models', 'Plan Builder', 'Scene Builder', ONTOLOGY_TITLE]);
+});
+
+test('a page is shown unless the product names others', () => {
+  assert.equal(pageShown(INFO, 'scene-builder'), true);
+  const limited = { ...INFO, [ViewerInfoKey.NAVIGATION]: [SCENE_PAGE, 'plan-builder'] };
+  assert.equal(pageShown(limited, 'scene-builder'), false);
+  assert.equal(pageShown(limited, ONTOLOGY_PAGE), false);
+  assert.equal(pageShown(limited, 'plan-builder'), true);
+});
+
+// %% header items
+
+/**
+ * The viewer's information with a plugin that adds items to the top bar.
+ */
+const WITH_HEADER = {
+  ...INFO,
+  [ViewerInfoKey.PLUGINS]: [...INFO[ViewerInfoKey.PLUGINS], { [PluginKey.NAME]: 'sites', [PluginKey.HEADER]: '/plugins/sites/header.js' }],
+};
+
+test('a plugin\'s header module adds items after the logo and before the theme switch', async () => {
+  const document = new FakeDocument();
+  const root = document.createElement('header');
+  const imported = [];
+  const contexts = [];
+  const module = {
+    addHeaderItems(slots, context) {
+      contexts.push(context);
+      slots[HeaderSlot.START].append(Object.assign(document.createElement('a'), { textContent: 'Lab' }));
+      slots[HeaderSlot.END].append(Object.assign(document.createElement('button'), { textContent: 'Quit' }));
+    },
+  };
+  const header = new SiteHeader(root, url, new ThemeSetting(document.documentElement, null), 'plan-builder', null, async (address) => { imported.push(address); return module; });
+  header.show(WITH_HEADER);
+  await header.items;
+  header.show(WITH_HEADER);
+  await header.items;
+  assert.deepEqual(imported, [`${BASE}plugins/sites/header.js`]);
+  const [brand, start, navigation, actions] = root.children;
+  assert.equal(brand.className, 'brand');
+  assert.equal(navigation.tagName.toLowerCase(), 'nav');
+  assert.deepEqual(start.children.map((item) => item.textContent), ['Lab']);
+  const [version, end, theme] = actions.children;
+  assert.equal(version.className, 'version');
+  assert.deepEqual(end.children.map((item) => item.textContent), ['Quit']);
+  assert.equal(theme.className, 'theme-switch');
+  assert.equal(contexts[0].page, 'plan-builder');
+  assert.equal(contexts[0].info, WITH_HEADER);
+  assert.equal(contexts[0].url('/api/x'), `${BASE}api/x`);
+});
+
+test('without header modules the top bar keeps its three parts', async () => {
+  const document = new FakeDocument();
+  const root = document.createElement('header');
+  const header = new SiteHeader(root, url, new ThemeSetting(document.documentElement, null), SCENE_PAGE, null, async () => assert.fail('nothing to import'));
+  header.show(INFO);
+  await header.items;
+  assert.equal(root.children.length, 3);
+  assert.equal(root.children[2].children.length, 2);
+});
+
+test('a header module that cannot load leaves the top bar working and says why', async () => {
+  const document = new FakeDocument();
+  const root = document.createElement('header');
+  const said = [];
+  const console = globalThis.console;
+  globalThis.console = { ...console, error: (...parts) => said.push(parts.join(' ')) };
+  try {
+    const header = new SiteHeader(root, url, new ThemeSetting(document.documentElement, null), SCENE_PAGE, null, async () => { throw new Error('gone'); });
+    header.show(WITH_HEADER);
+    await header.items;
+  } finally {
+    globalThis.console = console;
+  }
+  assert.equal(root.children.at(-1).children[0].textContent, versionOf(WITH_HEADER));
+  assert.match(said.join('\n'), /sites.*gone/);
+});
+
 test('a viewer given another logo names what it shows', () => {
   const document = new FakeDocument();
   const root = document.createElement('header');
@@ -105,6 +189,22 @@ test('a plugin panel shown on the scene page is marked as the current page', () 
   assert.equal(root.children[1].children[1].getAttribute('aria-current'), 'false');
 });
 
+test('a panel no link shows, such as a plugin page\'s panel, keeps the scene page current', () => {
+  const document = new FakeDocument();
+  const root = document.createElement('header');
+  const header = new SiteHeader(root, url, new ThemeSetting(document.documentElement, null), SCENE_PAGE, () => {});
+  header.markPanel('plan-builder');
+  header.show(INFO);
+  const current = () => root.children[1].children.filter((anchor) => anchor.getAttribute('aria-current') === 'page').map((anchor) => anchor.dataset.page);
+  assert.deepEqual(current(), [SCENE_PAGE]);
+  header.markPanel('models');
+  assert.deepEqual(current(), ['models']);
+  header.markPanel('plan-builder');
+  assert.deepEqual(current(), [SCENE_PAGE]);
+  header.markPanel(null);
+  assert.deepEqual(current(), [SCENE_PAGE]);
+});
+
 test('on a plugin page the header follows the panel links instead', () => {
   const document = new FakeDocument();
   const root = document.createElement('header');
@@ -117,6 +217,11 @@ test('on a plugin page the header follows the panel links instead', () => {
 test('the build stamp names the version, the short commit and the build time', () => {
   assert.equal(versionOf(INFO), 'v1.0.0 · abcdef0 · 2026-10-23T10:00:00Z');
   assert.equal(versionOf({ [ViewerInfoKey.VERSION]: '1.0.0' }), 'v1.0.0');
+});
+
+test('a deployment\'s build follows the version, so a person can tell which build runs', () => {
+  const info = { [ViewerInfoKey.VERSION]: '1.0.0', [ViewerInfoKey.DEPLOYMENT]: '03a7259-20261112-1830' };
+  assert.equal(versionOf(info), 'v1.0.0 · build 03a7259-20261112-1830');
 });
 
 // %% theme
@@ -371,4 +476,17 @@ test('dragging the divider below the query slot gives it more or less of the col
   divider.dispatch('pointerup');
   assert.equal(storage.getItem(PageStorageKey.QUERY_SPLIT), '85');
   assert.equal(new PaneSplit(split, divider, ROWS, storage).share, 85);
+});
+
+// %% scene card
+
+/**
+ * The scene page's markup.
+ */
+const SCENE_PAGE_MARKUP = readFileSync(new URL('../../src/cramera/web/index.html', import.meta.url), 'utf8');
+
+test('the 3D view\'s card is titled in plain words, without the twin\'s jargon', () => {
+  const title = SCENE_PAGE_MARKUP.match(/<section class="card scene-card"[^>]*>\s*<div class="card-head">\s*<h2>([^<]*)<\/h2>/);
+  assert.ok(title, 'the scene card has a title');
+  assert.equal(title[1], 'Scene');
 });

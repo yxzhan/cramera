@@ -2,12 +2,17 @@
  * The plan builder's routes as the builder page calls them.
  */
 
-import { EnvironmentAnnotationsParameter, ErrorKey, PlanBuilderName, PlanBuilderRoute, PlanRecordKey, RunRequestKey, UrdfEnvironmentKey, UrdfFolderParameter, ViewerRoute } from '../../../protocol.js';
+import { SharedPlanAuthor, SharedPlanKey, DetectionRegionKey, EnvironmentAnnotationsParameter, ErrorKey, GoalEditorKey, GoalEditorPath, GoalEditorRoute, GoalGenerationKey, LayoutProposalKey, LayoutResetKey, PlanBuilderName, PlanBuilderRoute, PlanBuilderTopic, PlanRecordKey, ReachRequestKey, RegionKind, RunRequestKey, ScanRequestKey, UrdfEnvironmentKey, UrdfFolderParameter, ValidationRequestKey, ViewerRoute } from '../../../protocol.js';
 
 /**
  * The media type of JSON bodies, which also explain errors.
  */
 const JSON_MEDIA_TYPE = 'application/json';
+
+/**
+ * The media type of the object models' rendered pictures.
+ */
+const PNG_MEDIA_TYPE = 'image/png';
 
 /**
  * The HTTP methods the page uses.
@@ -24,6 +29,19 @@ const CONTENT_TYPE = 'Content-Type';
  */
 const NO_STORE = 'no-store';
 
+/**
+ * The plan builder's topics of the viewer's update stream, by what they follow:
+ * `LIVE` is the prefix of the reads of the publisher its runs and twin publish on.
+ */
+export const BuilderTopic = Object.freeze({
+  RUN: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.RUN}`,
+  POSTURE: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.POSTURE}`,
+  LAYOUTS: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.LAYOUTS}`,
+  VALIDATION_PREVIEW: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.VALIDATION_PREVIEW}`,
+  SHARED_PLAN: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.SHARED_PLAN}`,
+  LIVE: `${PlanBuilderName.PLUGIN}/${PlanBuilderTopic.LIVE}`,
+});
+
 // %% errors
 
 /**
@@ -33,14 +51,21 @@ export class RequestRefused extends Error {
   /**
    * @param {number} status The answer's HTTP status.
    * @param {string} reason The reason the server gave, or the status text.
+   * @param {string|null} output The whole output of the process behind the refusal,
+   *   or null when the server gave none.
    */
-  constructor(status, reason) {
+  constructor(status, reason, output = null) {
     super(reason);
     /**
      * The answer's HTTP status.
      * @type {number}
      */
     this.status = status;
+    /**
+     * The whole output of the process behind the refusal, or null.
+     * @type {string|null}
+     */
+    this.output = output;
   }
 }
 
@@ -78,6 +103,16 @@ export class JsonClient {
   }
 
   /**
+   * @param {string} url A URL accepting a file.
+   * @param {Uint8Array} body The file's bytes.
+   * @param {string} mediaType The file's media type.
+   * @returns {Promise<Object>} The decoded answer.
+   */
+  postFile(url, body, mediaType) {
+    return this.#send(url, { method: Method.POST, headers: { [CONTENT_TYPE]: mediaType }, body });
+  }
+
+  /**
    * @param {string} url The URL.
    * @param {Object} options The request's options.
    * @returns {Promise<Object>} The decoded answer.
@@ -87,7 +122,9 @@ export class JsonClient {
     const answer = await this.#fetch(url, options);
     const explained = (answer.headers.get(CONTENT_TYPE) ?? '').startsWith(JSON_MEDIA_TYPE);
     if (answer.ok) return answer.json();
-    throw new RequestRefused(answer.status, explained ? (await answer.json())[ErrorKey.ERROR] : answer.statusText);
+    if (!explained) throw new RequestRefused(answer.status, answer.statusText);
+    const refusal = await answer.json();
+    throw new RequestRefused(answer.status, refusal[ErrorKey.ERROR], refusal[ErrorKey.OUTPUT] ?? null);
   }
 }
 
@@ -214,10 +251,108 @@ export class PlanBuilderApi {
   /**
    * @param {Object} plan A plan document.
    * @param {string} mode A `RunMode` value.
+   * @param {boolean} overrideValidation Whether a run needing a validated plan starts
+   *   without one, as developer mode allows.
    * @returns {Promise<Object>} The started demo's status.
    */
-  run(plan, mode) {
-    return this.#client.post(this.url(PlanBuilderRoute.RUN), { [RunRequestKey.PLAN]: plan, [RunRequestKey.MODE]: mode });
+  run(plan, mode, overrideValidation = false) {
+    const override = overrideValidation ? { [RunRequestKey.OVERRIDE_VALIDATION]: true } : {};
+    return this.#client.post(this.url(PlanBuilderRoute.RUN), { [RunRequestKey.PLAN]: plan, [RunRequestKey.MODE]: mode, ...override });
+  }
+
+  /**
+   * @param {Object} plan A plan document.
+   * @returns {Promise<Object>} The `ValidationReport`: how each step of the selected
+   *   robot fared in a copy of the twin.
+   */
+  validate(plan) {
+    return this.#client.post(this.url(PlanBuilderRoute.VALIDATE), { [ValidationRequestKey.PLAN]: plan });
+  }
+
+  /**
+   * Check a plan for whatever generated it, such as a goal page: it is validated like
+   * `validate`, but not admitted to a run.
+   * @param {Object} plan A plan document.
+   * @returns {Promise<Object>} The `PlanDiagnostics`: whether it passed and a finding
+   *   with a stable `DiagnosticCode` for each step that did not simply hold.
+   */
+  check(plan) {
+    return this.#client.post(this.url(PlanBuilderRoute.CHECK), { [ValidationRequestKey.PLAN]: plan });
+  }
+
+  /**
+   * End the validation running now, which then answers that it was cancelled.
+   * @returns {Promise<Object>} The `ValidationCancellation`: whether one ran.
+   */
+  cancelValidation() {
+    return this.#client.post(this.url(PlanBuilderRoute.VALIDATE_CANCEL), {});
+  }
+
+  /**
+   * @returns {Promise<Object>} The `ValidationPreview`: the motion of each step the
+   *   validation started last grounded so far.
+   */
+  validationPreview() {
+    return this.#client.get(this.url(PlanBuilderRoute.VALIDATE_PREVIEW));
+  }
+
+  /**
+   * @returns {Promise<Object>} The `SharedPlan`: the plan an agent works on, or the
+   *   person's edits of it, with its latest validation.
+   */
+  sharedPlan() {
+    return this.#client.get(this.url(PlanBuilderRoute.SHARED_PLAN));
+  }
+
+  /**
+   * Share the person's edits of the plan an agent works on, which the agent's next
+   * tool works on.
+   * @param {Object} plan A plan document.
+   * @param {string|null} identifier The identity it is saved under, or null.
+   * @returns {Promise<Object>} The `SharedPlan` under its new version.
+   */
+  sharePlan(plan, identifier) {
+    return this.#client.post(this.url(PlanBuilderRoute.SHARED_PLAN), { [SharedPlanKey.PLAN]: plan, [SharedPlanKey.IDENTIFIER]: identifier, [SharedPlanKey.AUTHOR]: SharedPlanAuthor.PERSON });
+  }
+
+  /**
+   * Show the viewer's scene page the deployment's world: the robot profile's twin is
+   * staged as a live scene unless a plan runs, whose world the page follows instead.
+   * @returns {Promise<Object>} The `SceneStaging`.
+   */
+  stageScene() {
+    return this.#client.post(this.url(PlanBuilderRoute.SCENE), {});
+  }
+
+  /**
+   * @param {string} model A robot model's name.
+   * @returns {Promise<Object>} The `RobotReach`: what each arm of the model reaches and
+   *   the table it works at.
+   */
+  reach(model) {
+    return this.#client.post(this.url(PlanBuilderRoute.REACH), { [ReachRequestKey.ROBOT]: model });
+  }
+
+  /**
+   * Keep a new layout of an environment, once the twin shows that none of its moved
+   * bodies runs into anything new.
+   * @param {string} environment The environment bundle's name.
+   * @param {Array<Object>} bodies Every body standing elsewhere than the bundle places
+   *   it, each a `BodyPose`.
+   * @returns {Promise<Object>} The `LayoutSaving`: the layout kept now and the bodies
+   *   that run into something, none when the new layout was kept.
+   */
+  saveEnvironmentLayout(environment, bodies) {
+    return this.#client.post(this.url(PlanBuilderRoute.LAYOUT_SAVE), { [LayoutProposalKey.ENVIRONMENT]: environment, [LayoutProposalKey.BODIES]: bodies });
+  }
+
+  /**
+   * Put every body of an environment back where its bundle places it.
+   * @param {string} environment The environment bundle's name.
+   * @returns {Promise<Object>} The environment's `EnvironmentLayout`, without moved bodies.
+   */
+  resetEnvironmentLayout(environment) {
+    return this.#client.post(this.url(PlanBuilderRoute.LAYOUT_RESET), { [LayoutResetKey.ENVIRONMENT]: environment });
   }
 
   /**
@@ -228,10 +363,35 @@ export class PlanBuilderApi {
   }
 
   /**
+   * @returns {Promise<Object>} The `RobotPosture` the real robot's drivers reported
+   *   last; empty while the plan builder is not attached to the real robot.
+   */
+  posture() {
+    return this.#client.get(this.url(PlanBuilderRoute.POSTURE));
+  }
+
+  /**
    * @returns {Promise<Object>} The stopped demo's status.
    */
   stop() {
     return this.#client.post(this.url(PlanBuilderRoute.RUN_STOP), {});
+  }
+
+  /**
+   * @returns {Promise<Object>} The status of the demo started last, its safety stop
+   *   acknowledged.
+   */
+  acknowledge() {
+    return this.#client.post(this.url(PlanBuilderRoute.RUN_ACKNOWLEDGE), {});
+  }
+
+  /**
+   * @param {Object} plan A plan document, whose robot looks.
+   * @param {string} region A `RegionKind` value: where the robot looks.
+   * @returns {Promise<Object>} The `SceneScan`: the plan's objects after the scan.
+   */
+  scan(plan, region = RegionKind.TABLE) {
+    return this.#client.post(this.url(PlanBuilderRoute.SCAN), { [ScanRequestKey.PLAN]: plan, [ScanRequestKey.REGION]: { [DetectionRegionKey.KIND]: region } });
   }
 
   /**
@@ -244,11 +404,67 @@ export class PlanBuilderApi {
   }
 
   /**
+   * @param {string} address A picture's address as the catalog names it.
+   * @returns {string} The picture's URL.
+   */
+  thumbnailUrl(address) {
+    return this.url(address);
+  }
+
+  /**
+   * @param {string} identifier An object model's identifier.
+   * @param {string} picture Its rendered picture, a PNG data URL.
+   * @returns {Promise<Object>} Settles once the server kept the picture.
+   */
+  keepThumbnail(identifier, picture) {
+    const bytes = Uint8Array.from(atob(picture.slice(picture.indexOf(',') + 1)), (character) => character.charCodeAt(0));
+    return this.#client.postFile(this.url(`${PlanBuilderRoute.OBJECT_THUMBNAILS}${identifier.split('/').map(encodeURIComponent).join('/')}`), bytes, PNG_MEDIA_TYPE);
+  }
+
+  /**
    * @param {string} name A robot model's name.
    * @returns {string} The URL of its URDF, beside which the meshes it names resolve.
    */
   robotUrl(name) {
     const robot = encodeURIComponent(name);
     return this.url(`${PlanBuilderRoute.ROBOT_FILES}${robot}/${robot}.urdf`);
+  }
+
+  // %% goal editors
+
+  /**
+   * @returns {Promise<Object>} The `GoalEditorList`: the goal editors that suit the
+   *   robot profile, and those that could not be loaded.
+   */
+  goalEditors() {
+    return this.#client.get(this.url(GoalEditorRoute.EDITORS));
+  }
+
+  /**
+   * @param {Object} editor A `GoalEditorDeclaration`.
+   * @returns {string} The URL of the editor's browser module.
+   */
+  goalEditorModuleUrl(editor) {
+    return this.url(editor[GoalEditorKey.MODULE]);
+  }
+
+  /**
+   * @param {string} identity A goal editor's identity.
+   * @param {*} goal The goal, in the editor's own vocabulary.
+   * @param {Object} plan The plan the goal starts from.
+   * @returns {Promise<Object>} The `GeneratedPlan`.
+   */
+  generateFromGoal(identity, goal, plan) {
+    return this.#client.post(this.url(`${GoalEditorRoute.EDITOR}${encodeURIComponent(identity)}/${GoalEditorPath.GENERATE}`), { [GoalGenerationKey.GOAL]: goal, [GoalGenerationKey.PLAN]: plan });
+  }
+
+  /**
+   * @param {string} identity A goal editor's identity.
+   * @param {string} route One of the editor's own routes.
+   * @param {*} body The body the route reads.
+   * @returns {Promise<*>} The route's answer.
+   */
+  askGoalEditor(identity, route, body) {
+    return this.#client.post(this.url(`${GoalEditorRoute.EDITOR}${encodeURIComponent(identity)}/${route}`), body);
   }
 }

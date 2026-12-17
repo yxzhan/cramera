@@ -57,11 +57,12 @@ test('a remembered selection finds its link or object in the content again', () 
 test('details show the selection above the scene facts and clear it again', () => {
   const details = new DetailsPanel(new FakeDocument());
   details.showSelection({ [SelectionKey.KIND]: SelectionKind.LINK, [SelectionKey.MODEL]: 'pr2', [SelectionKey.NAME]: 'base_link' });
-  assert.match(details.panel.element.innerText, /Selected.*Linkbase_link.*Modelpr2/s);
+  assert.match(details.panel.element.innerText, /Selected.*Partbase_link.*Modelpr2/s);
   details.showSelection({ [SelectionKey.KIND]: SelectionKind.OBJECT, [SelectionKey.NAME]: 'cup' });
   assert.match(details.panel.element.innerText, /Objectcup/);
   details.showSelection(null);
   assert.doesNotMatch(details.panel.element.innerText, /Selected/);
+  assert.match(details.panel.element.innerText, /Click a part in the 3D view/);
 });
 
 // %% layers
@@ -147,7 +148,7 @@ test('a link\'s box encloses its own meshes, not the links below it', () => {
 
 // %% highlights
 
-import { boxedGroups, GLOW_INTENSITY, HIGHLIGHT_COLOR, highlightedParts, SceneHighlights } from '../../src/cramera/web/scene/scene-highlights.js';
+import { boxedGroups, GLOW_INTENSITY, HIGHLIGHT_COLOR, highlightedParts, partLinks, SceneHighlights } from '../../src/cramera/web/scene/scene-highlights.js';
 
 test('highlight keys name links by their URDF name and objects by their key', () => {
   const content = new THREE.Group();
@@ -220,4 +221,11 @@ test('a link\'s glow leaves the links below it as they are', () => {
   new SceneHighlights(view).show(['shoulder']);
   assert.notEqual(meshes[0].material, material);
   assert.equal(meshes[1].material, material);
+});
+
+test('a key naming a robot part, as an answer names an arm, lights up the links it alone names', () => {
+  const description = { robot: { partAnnotations: [{ name: 'TracyLeftArm', role: 'arm', links: ['table', 'left_shoulder', 'left_wrist'] }, { name: 'TracyRightArm', role: 'arm', links: ['table', 'right_shoulder'] }] } };
+  assert.deepEqual(partLinks(description, ['TracyLeftArm', 'red_cube', 'left_wrist']), ['left_shoulder', 'left_wrist', 'red_cube']);
+  assert.deepEqual(partLinks(description, ['table']), ['table']);
+  assert.deepEqual(partLinks(null, ['table']), ['table']);
 });

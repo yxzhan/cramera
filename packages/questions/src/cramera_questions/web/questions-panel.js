@@ -19,11 +19,15 @@ import { showBusy } from '../../core/busy.js';
 import { AnswerView } from './answer-view.js';
 
 /**
- * What the panel says while nothing was asked yet.
+ * What the panel says to guide a person: the query box's placeholder, what Run and Ask
+ * say when their box is empty, and why it cannot evaluate queries. Before anything is
+ * asked, only the boxes' placeholders say what to do; the question and the answer stay
+ * empty.
  */
 export const Hint = Object.freeze({
-  QUESTION: 'The question you ask appears here in English — run a query, or pick one below.',
-  ANSWER: 'Choose a question, ask one, or write a query.',
+  QUERY: 'Type a query in the entity query language (EQL), for example the(entity(robot))',
+  EMPTY_QUERY: 'Type a query in the box above before pressing Run, for example the(entity(robot)), or pick one of the ready-made questions below.',
+  EMPTY_QUESTION: 'Type a question before pressing Ask, for example: which robot is this?',
   RECORDED: 'Recorded answers: this page cannot evaluate queries, so the ready-made questions show the answers recorded with cramera-record-answers. Run the viewer in a CRAM workspace to ask your own.',
   QUERY_DISABLED: 'Queries need the viewer running in a CRAM workspace; pick a recorded question below.',
 });
@@ -130,7 +134,7 @@ export class QuestionsPanel {
     const code = document.createElement('textarea');
     code.rows = 2;
     code.spellcheck = false;
-    code.placeholder = 'the(entity(robot))';
+    code.placeholder = Hint.QUERY;
     code.setAttribute('aria-label', 'Query in the entity query language');
     const run = document.createElement('button');
     run.type = 'button';
@@ -165,11 +169,11 @@ export class QuestionsPanel {
     this.#note.hidden = true;
     this.#presets = document.createElement('div');
     this.#presets.className = 'presets';
-    this.#answer = new AnswerView(document, (window) => this.#replay(window));
+    this.#answer = new AnswerView(document, (window) => this.#replay(window), (entity) => this.#bus.publish(ViewerEvent.ENTITY_HIGHLIGHTED, [entity]));
     body.append(this.#reading, this.#note, this.#presets, this.#answer.element);
     this.element.append(box, body);
     this.#showReading(null);
-    this.#answer.message(Hint.ANSWER);
+    this.#answer.clear();
     this.showLoading();
   }
 
@@ -203,7 +207,7 @@ export class QuestionsPanel {
     this.#client = source.client;
     this.#bus.publish(ViewerEvent.ENTITY_HIGHLIGHTED, []);
     this.#showReading(null);
-    this.#answer.message(Hint.ANSWER);
+    this.#answer.clear();
     const readOnly = source.client.readOnly;
     this.#setReadOnly(readOnly);
     showBusy(this.status, false);
@@ -225,7 +229,11 @@ export class QuestionsPanel {
    * @returns {Promise<void>} Settles once answered.
    */
   async ask(text) {
-    if (!this.#scene || !text.trim()) return;
+    if (!this.#scene) return;
+    if (!text.trim()) {
+      this.#answer.message(Hint.EMPTY_QUESTION);
+      return;
+    }
     this.#answer.waiting('Thinking…');
     const match = await this.#client.question(this.#scene, text).catch((error) => ({ [QuestionMatchKey.OK]: false, [QuestionMatchKey.REPLY]: error.message }));
     const preset = match[QuestionMatchKey.PRESET];
@@ -244,7 +252,11 @@ export class QuestionsPanel {
    * @returns {Promise<void>} Settles once answered.
    */
   async run(code, scope, reading = null) {
-    if (!this.#scene || !code.trim()) return;
+    if (!this.#scene) return;
+    if (!code.trim()) {
+      this.#answer.message(Hint.EMPTY_QUERY);
+      return;
+    }
     this.#code.input.value = code;
     this.#scope.value = scope;
     this.#showReading(reading);
@@ -256,12 +268,12 @@ export class QuestionsPanel {
   }
 
   /**
-   * @param {Object|null} reading A query read back in English, or null for the hint.
+   * @param {Object|null} reading A query read back in English, or null for none.
    */
   #showReading(reading) {
     const text = reading?.[VerbalizationKey.TEXT];
-    this.#reading.textContent = text ?? Hint.QUESTION;
-    this.#reading.classList.toggle('hint', !text);
+    this.#reading.textContent = text ?? '';
+    this.#reading.hidden = !text;
   }
 
   /**
@@ -269,7 +281,7 @@ export class QuestionsPanel {
    */
   #setReadOnly(readOnly) {
     for (const control of [this.#code.input, this.#code.button, this.#question.input, this.#question.button, this.#scope]) control.disabled = readOnly;
-    this.#code.input.placeholder = readOnly ? Hint.QUERY_DISABLED : 'the(entity(robot))';
+    this.#code.input.placeholder = readOnly ? Hint.QUERY_DISABLED : Hint.QUERY;
     this.#code.input.title = readOnly ? Hint.QUERY_DISABLED : '';
     this.#note.hidden = !readOnly;
     this.#note.textContent = Hint.RECORDED;

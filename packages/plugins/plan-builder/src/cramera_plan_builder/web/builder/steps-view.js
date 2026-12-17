@@ -1,8 +1,8 @@
 /**
  * The edited robot's plan: the palette of the actions the CRAM workspace offers, grouped
  * as the catalog groups them, and the steps with forms built from their actions' fields,
- * their constraints and live state; actions are dragged or clicked into the plan,
- * constraints dragged onto a step.
+ * their constraints, live state and validation; actions are dragged or clicked into the
+ * plan, constraints dragged onto a step.
  */
 
 import {
@@ -10,17 +10,24 @@ import {
   ActionFieldKind,
   ActionSchemaKey,
   DestinationKey,
+  DetectionRegionKey,
   FailedActionModuleKey,
   PlacementMode,
   PlanBuilderCatalogKey,
-  PlannedObjectKey,
   PlanStepKey,
+  RegionKind,
+  SkillKey,
   StepConstraintKey,
+  StepFailureReason,
+  StepValidationKey,
+  StepVerdict,
+  ZoneKey,
 } from '../../../protocol.js';
-import { DomEvent, DragKind, DragText, Elements, PlanAction } from './elements.js';
+import { DomEvent, DragKind, DragText, Elements, KeyedChildren, PlanAction, SteadyChildren } from './elements.js';
 import { PlanState } from './plan-state.js';
 import { PlanPose } from './poses.js';
-import { STEP_PALETTE_SIZE, StepCard } from './step-card.js';
+import { seenImageFigures } from './seen-images.js';
+import { STEP_PALETTE_SIZE, StepCard, actionPalette } from './step-card.js';
 
 export { STEP_PALETTE_SIZE };
 
@@ -30,6 +37,10 @@ export { STEP_PALETTE_SIZE };
 const PLACEMENT_LABELS = Object.freeze({
   [PlacementMode.POSE]: 'at a pose',
   [PlacementMode.SURFACE]: 'on a surface',
+  [PlacementMode.ZONE]: 'in a zone',
+  [PlacementMode.ON_TOP_OF]: 'on top of',
+  [PlacementMode.MARKER]: 'at a marker',
+  [PlacementMode.INTO]: 'into a container',
 });
 
 /**
@@ -38,8 +49,172 @@ const PLACEMENT_LABELS = Object.freeze({
 const ANY_SURFACE = Object.freeze({ value: '', label: 'any of the type' });
 
 /**
+ * How people read each region a step looks in.
+ */
+const REGION_LABELS = Object.freeze({
+  [RegionKind.TABLE]: 'whole table',
+  [RegionKind.ZONE]: 'a zone',
+  [RegionKind.MARKER]: 'around a marker',
+});
+
+/**
+ * What a step's validation says of a step that did not fail, by its verdict.
+ */
+export const VERDICT_TEXTS = Object.freeze({
+  [StepVerdict.VALID]: 'Valid.',
+  [StepVerdict.ASSUMED]: 'Not seen by the camera now; checked in the run.',
+  [StepVerdict.UNCHECKED]: 'Not checked: an earlier step fails.',
+});
+
+/**
+ * Why a step failed its validation, as people read it, by the reason.
+ */
+export const REASON_TEXTS = Object.freeze({
+  [StepFailureReason.UNREACHABLE]: 'out of reach',
+  [StepFailureReason.COLLISION]: 'would collide',
+  [StepFailureReason.NOT_PERCEIVED]: 'nothing matching was seen',
+  [StepFailureReason.AMBIGUOUS]: 'several objects match',
+  [StepFailureReason.SAFETY_LIMIT]: 'outside the arm\'s workspace',
+  [StepFailureReason.SKILL_NOT_OFFERED]: 'the robot does not offer this skill',
+  [StepFailureReason.UNSUCCESSFUL]: 'it did not succeed',
+});
+
+/**
+ * @param {Object} validation A `StepValidation`.
+ * @returns {Array<string>} The lines of what a failed step's validation found when its
+ *   reason names no kind of failure, the found reason first; none otherwise.
+ */
+function foundReason(validation) {
+  const generic = [undefined, StepFailureReason.UNSUCCESSFUL].includes(validation[StepValidationKey.REASON]);
+  const detail = validation[StepValidationKey.DETAIL] ?? '';
+  return validation[StepValidationKey.VERDICT] === StepVerdict.FAILED && generic && detail ? detail.split('\n') : [];
+}
+
+/**
+ * @param {Object} validation A `StepValidation`.
+ * @returns {string} What the step's card says of how the step fared, with the arm it
+ *   was given when the arm was chosen automatically. A step that did not succeed leads
+ *   with the reason its validation found; the general words stand only without one.
+ */
+export function validationText(validation) {
+  const verdict = validation[StepValidationKey.VERDICT];
+  const reason = validation[StepValidationKey.REASON];
+  const [found] = foundReason(validation);
+  const failure = found ? `Fails: ${found}` : `Fails: ${REASON_TEXTS[reason] ?? reason}.`;
+  const text = verdict === StepVerdict.FAILED ? failure : VERDICT_TEXTS[verdict];
+  const arm = validation[StepValidationKey.ARM];
+  return arm ? `${text} Arm: ${arm}, chosen automatically.` : text;
+}
+
+/**
+ * @param {Object} validation A `StepValidation`.
+ * @returns {string} What a failed step's card shows below its validation line: what the
+ *   validation found and suggests, without the reason the line already leads with.
+ */
+function validationDetail(validation) {
+  if (validation[StepValidationKey.VERDICT] !== StepVerdict.FAILED) return '';
+  const found = foundReason(validation);
+  return found.length > 0 ? found.slice(1).join('\n') : (validation[StepValidationKey.DETAIL] ?? '');
+}
+
+/**
  * The choice of an optional field that leaves the action's default.
  */
+/**
+ * What the run view says of a required parameter that holds no value.
+ */
+export const NOT_SET = 'not set';
+
+/**
+ * @param {Array<number>} pose A pose.
+ * @param {boolean} flat Whether its height follows the surface below it, as a marker's.
+ * @returns {string} Its position and heading as the step card's controls show them.
+ */
+function poseText(pose, flat = false) {
+  const position = PlanPose.position(pose).map((value) => PlanPose.rounded(value));
+  const axes = flat ? ['x', 'y'] : ['x', 'y', 'z'];
+  const coordinates = axes.map((axis, index) => `${axis} ${position[index]}`).join(', ');
+  return `${coordinates} m, heading ${PlanPose.degrees(PlanPose.yaw(pose))}°`;
+}
+
+/**
+ * @param {PlanState} state The plan.
+ * @param {string|undefined} zone A zone's identifier.
+ * @returns {string} The zone's label, else its identifier.
+ */
+function zoneText(state, zone) {
+  return state.zones().find((entry) => entry[ZoneKey.IDENTIFIER] === zone)?.[ZoneKey.LABEL] ?? zone ?? NOT_SET;
+}
+
+/**
+ * @param {Array<{value: string, label: string}>} choices The choices of a picker.
+ * @param {string} value A chosen value.
+ * @returns {string} The label the picker shows the value with.
+ */
+function choiceText(choices, value) {
+  return choices.find((choice) => choice.value === value)?.label ?? value;
+}
+
+/**
+ * @param {PlanState} state The plan.
+ * @param {Object} step A step of the plan.
+ * @param {Object} field One of its fields.
+ * @param {*} value The field's value, not undefined.
+ * @returns {string} The value as the step card names it.
+ */
+function valueText(state, step, field, value) {
+  const identifier = step[PlanStepKey.IDENTIFIER];
+  const kind = field[ActionFieldKey.KIND];
+  if (kind === ActionFieldKind.BODY) return choiceText(state.objectChoices(identifier), value);
+  if (kind === ActionFieldKind.BOOLEAN) return value ? 'yes' : 'no';
+  if (kind === ActionFieldKind.REGION) {
+    const region = value[DetectionRegionKey.KIND] ?? RegionKind.TABLE;
+    if (region === RegionKind.ZONE) return `zone ${zoneText(state, value[DetectionRegionKey.ZONE])}`;
+    if (region === RegionKind.MARKER && value[DetectionRegionKey.POSE]) return `around a marker at ${poseText(value[DetectionRegionKey.POSE], true)}`;
+    return REGION_LABELS[region] ?? region;
+  }
+  const accepts = kind === ActionFieldKind.POSE_OR_SURFACE || (kind === ActionFieldKind.POSE && field[ActionFieldKey.ACCEPTS_SURFACE]);
+  if (accepts && !Array.isArray(value)) {
+    const placement = value[DestinationKey.PLACEMENT] ?? PlacementMode.POSE;
+    const pose = value[DestinationKey.POSE];
+    if (placement === PlacementMode.POSE) return pose ? `at ${poseText(pose)}` : NOT_SET;
+    if (placement === PlacementMode.MARKER) return pose ? `at a marker at ${poseText(pose, true)}` : NOT_SET;
+    if (placement === PlacementMode.ZONE) return `in zone ${zoneText(state, value[DestinationKey.ZONE])}`;
+    if (placement === PlacementMode.ON_TOP_OF) return `on top of ${choiceText(state.supportChoices(identifier), value[DestinationKey.OBJECT] ?? NOT_SET)}`;
+    if (placement === PlacementMode.INTO) return `into ${choiceText(state.containerChoices(identifier), value[DestinationKey.OBJECT] ?? NOT_SET)}`;
+    return `on ${value[DestinationKey.SURFACE_NAME] ?? `any ${value[DestinationKey.SURFACE_TYPE] ?? 'surface'}`}`;
+  }
+  if (kind === ActionFieldKind.POSE) return PlanPose.isPose(value) ? poseText(value) : NOT_SET;
+  return String(value);
+}
+
+/**
+ * What a step is set to do, as its card names it, for the run view: the fields the card
+ * shows (only a skill's own fields while the palette offers skills), each required one
+ * and each optional one holding a value; a grasp, derived when the step runs, is left
+ * out.
+ * @param {PlanState} state The plan.
+ * @param {Object} step A step of the plan.
+ * @returns {Array<{field: string, label: string, text: string}>} The parameters, in the
+ *   card's order.
+ */
+export function stepParameters(state, step) {
+  const schema = state.schema(step[PlanStepKey.ACTION]);
+  if (!schema) return [];
+  const named = Boolean(state.curatedSkill(step)?.[SkillKey.FIELDS]);
+  const parameters = [];
+  for (const field of state.shownFields(step, schema)) {
+    if (field[ActionFieldKey.KIND] === ActionFieldKind.GRASP) continue;
+    const value = step[PlanStepKey.VALUES][field[ActionFieldKey.NAME]];
+    const fallback = field[ActionFieldKey.DEFAULT];
+    const set = value !== undefined && value !== null;
+    if (!set && !field[ActionFieldKey.REQUIRED] && !named) continue;
+    const unset = fallback === undefined || fallback === null ? NOT_SET : `default (${fallback})`;
+    parameters.push({ field: field[ActionFieldKey.NAME], label: field[ActionFieldKey.LABEL], text: set ? valueText(state, step, field, value) : unset });
+  }
+  return parameters;
+}
+
 const DEFAULT_CHOICE = '';
 
 /**
@@ -47,6 +222,11 @@ const DEFAULT_CHOICE = '';
  * @returns {string} What an annotation field says when nothing carries the annotation.
  */
 export const noAnnotation = (annotation) => `Neither the environment nor the live world shows an entity with a ${annotation} annotation; type its name.`;
+
+/**
+ * What the place below the last step says, where a dropped action is added last.
+ */
+export const END_DROP_HINT = 'Drop an action here to add it as the last step.';
 
 /**
  * The classes the view's elements carry.
@@ -61,10 +241,15 @@ const ViewClass = Object.freeze({
   PARAMETERS: 'step-parameters',
   MORE: 'more-options',
   PROBLEM: 'step-problem',
+  VALIDATION: 'step-validation',
+  VALIDATION_DETAIL: 'step-validation-detail',
+  SIMULATION_NOTE: 'step-simulation-note',
+  IMAGES: 'step-images',
   DERIVED: 'derived',
   CHIPS: 'chips',
   CHIP: 'chip',
   DROP: 'drop-hint',
+  END_DROP: 'drop-hint end-drop',
   DRAG_OVER: 'drag-over',
   EMPTY: 'empty',
 });
@@ -97,10 +282,24 @@ export class StepsView {
   #frame;
 
   /**
-   * Owns the listeners of the shown palette and steps, replaced on every render.
+   * Owns the listeners of the step card being built.
    * @type {Elements}
    */
   #shown;
+
+  /**
+   * The shown step cards and the drop place below them, by step, each kept while it
+   * shows the same, so a drag or click started on one outlives a render.
+   * @type {KeyedChildren}
+   */
+  #cards;
+
+  /**
+   * The palette's entries, kept while they stay the same, so a drag or click started
+   * on one outlives a render.
+   * @type {SteadyChildren}
+   */
+  #paletteEntries;
 
   /**
    * The folded parts the person unfolded, kept unfolded across renders: the steps
@@ -109,6 +308,12 @@ export class StepsView {
    * @type {Set<string>}
    */
   #unfolded = new Set();
+
+  /**
+   * The failed validations whose images were already opened once.
+   * @type {WeakSet<Object>}
+   */
+  #shownFailures = new WeakSet();
 
   /**
    * @param {Document} document The page's document.
@@ -122,36 +327,69 @@ export class StepsView {
     this.#frame = new Elements(document);
     this.#shown = new Elements(document);
     this.palette = this.#frame.create('div', ViewClass.PALETTE);
+    this.#paletteEntries = new SteadyChildren(this.palette, document);
     this.list = this.#frame.create('ol', ViewClass.LIST);
+    this.#cards = new KeyedChildren(this.list, document);
     this.#frame.dropTarget(this.list, ViewClass.DRAG_OVER, (text) => this.#dropped(text, this.#editor.state.steps().length));
   }
 
   /**
-   * Show the edited robot's palette and steps.
+   * Show the edited robot's palette and steps, and below the last step a place to drop
+   * an action that comes last.
    * @param {Array<string|null>} statuses The live status of each step, by position.
    * @param {Array<Map<string, string|null>>} observations What each step's constraints
    *   observe in the live plan, by their text, by position.
+   * @param {Map<string, Object>} validations How each step fared in the plan's current
+   *   validation, as a `StepValidation`, by the step's identity; empty while the plan
+   *   as it stands is not validated.
    */
-  render(statuses = [], observations = []) {
-    this.#shown.dispose();
-    this.#shown = new Elements(this.#frame.document);
-    this.palette.replaceChildren(...this.#paletteEntries());
+  render(statuses = [], observations = [], validations = new Map()) {
+    this.#paletteEntries.show((elements) => this.#paletteEntriesOf(elements));
     const steps = this.#editor.state.steps();
+    // a drop on the place below the last step, or on the hint of an empty plan, comes
+    // last in the plan as it is when it lands
+    const last = (text) => this.#dropped(text, this.#editor.state.steps().length);
+    const place = (className, text) => (elements) => {
+      const item = elements.create('li', className, text);
+      elements.lastingDropTarget(item, ViewClass.DRAG_OVER, last);
+      return item;
+    };
     if (steps.length === 0) {
-      this.list.replaceChildren(this.#shown.create('li', ViewClass.DROP, 'Drag actions here, or click them, to build the plan.'));
+      this.#cards.show([{ key: ViewClass.DROP, build: place(ViewClass.DROP, 'Drag actions here, or click them, to build the plan.') }]);
       return;
     }
-    this.list.replaceChildren(...steps.map((step, index) => this.#card(step, index, statuses[index] ?? null, observations[index] ?? new Map())));
+    // a card is kept only for the same step at the same place, so its listeners act on
+    // what it shows
+    this.#cards.show([
+      ...steps.map((step, index) => ({
+        key: `${index}:${JSON.stringify(step)}`,
+        build: (elements) => this.#building(elements, () => this.#card(step, index, statuses[index] ?? null, observations[index] ?? new Map(), validations.get(step[PlanStepKey.IDENTIFIER]) ?? null)),
+      })),
+      { key: ViewClass.END_DROP, build: place(ViewClass.END_DROP, END_DROP_HINT) },
+    ]);
+  }
+
+  /**
+   * @param {Elements} elements Owns the listeners of what is built.
+   * @param {function(): HTMLElement} build Builds a step card with `this.#shown`.
+   * @returns {HTMLElement} The card.
+   */
+  #building(elements, build) {
+    const outer = this.#shown;
+    this.#shown = elements;
+    const card = build();
+    this.#shown = outer;
+    return card;
   }
 
   // %% palette
 
   /**
+   * @param {Elements} elements Make the entries and own their listeners.
    * @returns {Array<HTMLElement>} The offered actions by group, the actions the robot
    *   cannot take with why, and the action modules that failed to import.
    */
-  #paletteEntries() {
-    const elements = this.#shown;
+  #paletteEntriesOf(elements) {
     const state = this.#editor.state;
     const robot = state.activeRobot();
     const entries = [];
@@ -162,6 +400,13 @@ export class StepsView {
       entries.push(notice);
     }
     if (!robot) return entries;
+    if (state.curated()) {
+      const section = elements.create('div', ViewClass.GROUP);
+      section.dataset.group = 'skills';
+      section.append(...state.offeredSkills(robot).map((skill) => this.#skillBlock(elements, skill)));
+      entries.push(section);
+      return entries;
+    }
     const groups = new Map();
     const refused = [];
     for (const schema of state.actions()) {
@@ -172,7 +417,7 @@ export class StepsView {
       }
       const group = schema[ActionSchemaKey.GROUP];
       if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push(this.#block(schema));
+      groups.get(group).push(this.#block(elements, schema));
     }
     for (const [group, blocks] of groups) {
       const section = elements.create('div', ViewClass.GROUP);
@@ -180,32 +425,50 @@ export class StepsView {
       section.append(elements.create('h3', '', group), ...blocks);
       entries.push(section);
     }
-    if (refused.length > 0) entries.push(this.#refused(refused));
+    if (refused.length > 0) entries.push(this.#refused(elements, refused));
     return entries;
   }
 
   /**
+   * @param {Elements} elements Make the entry and own its listeners.
    * @param {Object} schema An action the robot can take.
    * @returns {HTMLElement} Its palette entry, clicked or dragged into the plan.
    */
-  #block(schema) {
+  #block(elements, schema) {
     const name = schema[ActionSchemaKey.NAME];
-    const block = this.#shown.button(schema[ActionSchemaKey.LABEL], PlanAction.ADD_STEP, () => this.#add(name, this.#editor.state.steps().length));
+    const block = elements.button(schema[ActionSchemaKey.LABEL], PlanAction.ADD_STEP, () => this.#add(name, this.#editor.state.steps().length));
     block.className = ViewClass.BLOCK;
     block.dataset.name = name;
-    block.dataset.palette = String(this.#paletteIndex(name));
+    block.dataset.palette = String(actionPalette(name));
     block.title = schema[ActionSchemaKey.DOCUMENTATION] || name;
-    this.#shown.draggable(block, DragText.of(DragKind.STEP, name));
+    elements.draggable(block, DragText.of(DragKind.STEP, name));
     return block;
   }
 
   /**
+   * @param {Elements} elements Make the entry and own its listeners.
+   * @param {Object} skill A skill of the robot profile the robot can take.
+   * @returns {HTMLElement} Its palette entry, clicked or dragged into the plan.
+   */
+  #skillBlock(elements, skill) {
+    const identifier = skill[SkillKey.IDENTIFIER];
+    const action = skill[SkillKey.ACTION];
+    const block = elements.button(skill[SkillKey.LABEL], PlanAction.ADD_SKILL, () => this.#addSkill(identifier, this.#editor.state.steps().length));
+    block.className = ViewClass.BLOCK;
+    block.dataset.skill = identifier;
+    block.dataset.palette = String(actionPalette(action));
+    block.title = skill[SkillKey.DOCUMENTATION] || skill[SkillKey.LABEL];
+    elements.draggable(block, DragText.of(DragKind.SKILL, identifier));
+    return block;
+  }
+
+  /**
+   * @param {Elements} elements Make the list and own its listeners.
    * @param {Array<[Object, string]>} refused The actions the robot cannot take, with why.
    * @returns {HTMLElement} A folded list of them, greyed, each with its reason.
    */
-  #refused(refused) {
-    const elements = this.#shown;
-    const details = this.#foldable(ViewClass.UNAVAILABLE, ViewClass.UNAVAILABLE);
+  #refused(elements, refused) {
+    const details = this.#foldable(ViewClass.UNAVAILABLE, ViewClass.UNAVAILABLE, elements);
     details.append(elements.create('summary', '', `Not available (${refused.length})`));
     const list = elements.create('ul');
     for (const [schema, refusal] of refused) {
@@ -219,15 +482,6 @@ export class StepsView {
     return details;
   }
 
-  /**
-   * @param {string} name An action's class name.
-   * @returns {number} The colour of its steps: its position in the catalog, wrapped.
-   */
-  #paletteIndex(name) {
-    const index = this.#editor.state.actions().findIndex((schema) => schema[ActionSchemaKey.NAME] === name);
-    return Math.max(index, 0) % STEP_PALETTE_SIZE;
-  }
-
   // %% steps
 
   /**
@@ -235,14 +489,18 @@ export class StepsView {
    * @param {number} index Its position.
    * @param {string|null} status Its live status, or null.
    * @param {Map<string, string|null>} observations What its constraints observe live.
+   * @param {Object|null} validation How it fared in the plan's current validation, or
+   *   null.
    * @returns {HTMLElement} The step's card.
    */
-  #card(step, index, status, observations) {
+  #card(step, index, status, observations, validation) {
     const elements = this.#shown;
     const identifier = step[PlanStepKey.IDENTIFIER];
     const action = step[PlanStepKey.ACTION];
     const schema = this.#editor.state.schema(action);
-    const view = new StepCard(elements, index + 1, schema?.[ActionSchemaKey.LABEL] ?? action, schema?.[ActionSchemaKey.DOCUMENTATION] || action, this.#paletteIndex(action));
+    // one description per action, the palette's: a skill's own, else its action's
+    const description = this.#editor.state.curatedSkill(step)?.[SkillKey.DOCUMENTATION] || schema?.[ActionSchemaKey.DOCUMENTATION] || action;
+    const view = new StepCard(elements, index + 1, this.#editor.state.stepLabel(step), description, actionPalette(action));
     const card = view.card;
     card.dataset.step = identifier;
     if (status) view.showStatus(status);
@@ -254,9 +512,34 @@ export class StepsView {
     );
     view.head.append(controls);
     for (const problem of this.#editor.state.problems(step)) card.append(elements.create('p', ViewClass.PROBLEM, problem));
+    // what no simulation can check is said on the step itself, not left to a tooltip
+    const unchecked = this.#editor.state.curatedSkill(step)?.[SkillKey.NOT_CHECKED_IN_SIMULATION];
+    if (unchecked) card.append(elements.create('p', ViewClass.SIMULATION_NOTE, `Not checked in simulation: ${unchecked}`));
+    if (validation) {
+      card.dataset.validation = validation[StepValidationKey.VERDICT];
+      const line = elements.create('p', ViewClass.VALIDATION, validationText(validation));
+      line.title = validation[StepValidationKey.DETAIL] ?? '';
+      card.append(line);
+      // What a failed step's validation found, and what it suggests, is what the person
+      // acts on: shown on the card, not only on hover.
+      const detail = validationDetail(validation);
+      if (detail) card.append(elements.create('p', ViewClass.VALIDATION_DETAIL, detail));
+      const images = validation[StepValidationKey.IMAGES] ?? [];
+      if (images.length) {
+        // a failed validation opens its images once; a person who folds them keeps them folded
+        const key = `${identifier}:images`;
+        if (validation[StepValidationKey.VERDICT] === StepVerdict.FAILED && !this.#shownFailures.has(validation)) {
+          this.#shownFailures.add(validation);
+          this.#unfolded.add(key);
+        }
+        const folded = this.#foldable(ViewClass.IMAGES, key);
+        folded.append(elements.create('summary', '', `What perception saw (${images.length})`), ...seenImageFigures(elements, images));
+        card.append(folded);
+      }
+    }
     if (schema) card.append(...this.#form(step, schema));
     card.append(this.#chips(step, observations));
-    elements.dropTarget(card, ViewClass.DRAG_OVER, (text) => this.#dropped(text, index, identifier));
+    elements.lastingDropTarget(card, ViewClass.DRAG_OVER, (text) => this.#dropped(text, index, identifier));
     return card;
   }
 
@@ -264,14 +547,16 @@ export class StepsView {
    * @param {Object} step A step of the edited robot.
    * @param {Object} schema Its action.
    * @returns {Array<HTMLElement>} The controls of the required fields, and the optional
-   *   ones folded under "More options".
+   *   ones folded under "More options"; a skill naming its fields shows them all
+   *   unfolded while skills are offered.
    */
   #form(step, schema) {
     const elements = this.#shown;
     const required = elements.create('div', ViewClass.PARAMETERS);
     const optional = elements.create('div', ViewClass.PARAMETERS);
-    for (const field of PlanState.fields(schema)) {
-      const box = field[ActionFieldKey.REQUIRED] ? required : optional;
+    const named = Boolean(this.#editor.state.curatedSkill(step)?.[SkillKey.FIELDS]);
+    for (const field of this.#editor.state.shownFields(step, schema)) {
+      const box = field[ActionFieldKey.REQUIRED] || named ? required : optional;
       box.append(...this.#control(step, field));
     }
     if (optional.children.length === 0) return [required];
@@ -283,12 +568,14 @@ export class StepsView {
   /**
    * @param {string} className The folded part's class.
    * @param {string} key What the part is remembered by across renders.
+   * @param {Elements=} elements Make the part and own its listener; the shown steps'
+   *   by default.
    * @returns {HTMLDetailsElement} A folded part, unfolded when the person left it so.
    */
-  #foldable(className, key) {
-    const details = this.#shown.create('details', className);
+  #foldable(className, key, elements = this.#shown) {
+    const details = elements.create('details', className);
     details.open = this.#unfolded.has(key);
-    this.#shown.listen(details, DomEvent.TOGGLE, () => {
+    elements.listen(details, DomEvent.TOGGLE, () => {
       if (details.open) this.#unfolded.add(key);
       else this.#unfolded.delete(key);
     });
@@ -312,6 +599,7 @@ export class StepsView {
       [ActionFieldKind.BOOLEAN]: () => this.#checkbox(step, field),
       [ActionFieldKind.TEXT]: () => this.#textInput(step, field),
       [ActionFieldKind.GRASP]: () => this.#derivedNote(field),
+      [ActionFieldKind.REGION]: () => this.#regionPicker(step, field),
     };
     return (controls[field[ActionFieldKey.KIND]] ?? (() => []))();
   }
@@ -351,14 +639,51 @@ export class StepsView {
   /**
    * @param {Object} step A step.
    * @param {Object} field A body field.
-   * @returns {Array<HTMLElement>} A choice of the plan's objects.
+   * @returns {Array<HTMLElement>} A choice of the plan's objects and of the objects
+   *   earlier steps find.
    */
   #objectPicker(step, field) {
-    const objects = this.#editor.state.objects().map((item) => ({ value: item[PlannedObjectKey.IDENTIFIER], label: item[PlannedObjectKey.IDENTIFIER] }));
+    const objects = this.#editor.state.objectChoices(step[PlanStepKey.IDENTIFIER]);
     if (objects.length === 0) return [this.#shown.create('p', ViewClass.EMPTY, `Add an object for ${field[ActionFieldKey.LABEL]}.`)];
-    const choices = field[ActionFieldKey.REQUIRED] ? objects : [{ value: DEFAULT_CHOICE, label: 'none' }, ...objects];
-    const select = this.#shown.select(PlanAction.STEP_PARAMETER, choices, StepsView.#value(step, field) ?? DEFAULT_CHOICE, (value) => this.#set(step, field, value || null));
+    const value = StepsView.#value(step, field);
+    // A required object without a value says so: a select would otherwise show its first
+    // object as if it were chosen.
+    const first = !field[ActionFieldKey.REQUIRED] ? [{ value: DEFAULT_CHOICE, label: 'none' }] : value == null ? [{ value: DEFAULT_CHOICE, label: 'choose…' }] : [];
+    const select = this.#shown.select(PlanAction.STEP_PARAMETER, [...first, ...objects], value ?? DEFAULT_CHOICE, (picked) => this.#set(step, field, picked || null));
     return [this.#labelled(step, field, select)];
+  }
+
+  /**
+   * @param {Object} step A step.
+   * @param {Object} field A region field.
+   * @returns {Array<HTMLElement>} A choice of the regions the step can look in.
+   */
+  #regionPicker(step, field) {
+    const state = this.#editor.state;
+    const identifier = step[PlanStepKey.IDENTIFIER];
+    const name = field[ActionFieldKey.NAME];
+    const kinds = Object.values(RegionKind).filter((kind) => kind !== RegionKind.ZONE || state.zones().length > 0);
+    const regions = kinds.map((kind) => ({ value: kind, label: REGION_LABELS[kind] ?? kind }));
+    const region = StepsView.#value(step, field) ?? {};
+    const current = region[DetectionRegionKey.KIND] ?? RegionKind.TABLE;
+    const select = this.#shown.select(PlanAction.STEP_PARAMETER, regions, current, (kind) => this.#edit(() => this.#editor.state.setRegion(identifier, name, kind)));
+    const controls = [this.#labelled(step, field, select)];
+    if (current === RegionKind.ZONE) controls.push(this.#zonePicker(region[DetectionRegionKey.ZONE], DetectionRegionKey.ZONE, (zone) => this.#set(step, field, { ...region, [DetectionRegionKey.ZONE]: zone })));
+    if (current === RegionKind.MARKER) controls.push(this.#shown.poseRow(region[DetectionRegionKey.POSE], (pose) => this.#edit(() => this.#editor.state.setTarget(identifier, name, pose)), true));
+    return controls;
+  }
+
+  /**
+   * @param {string|undefined} zone The chosen zone's identifier.
+   * @param {string} key The key the choice is written under.
+   * @param {function(string): void} onChange Called with the zone chosen.
+   * @returns {HTMLElement} A choice of the robot profile's zones.
+   */
+  #zonePicker(zone, key, onChange) {
+    const zones = this.#editor.state.zones().map((entry) => ({ value: entry[ZoneKey.IDENTIFIER], label: entry[ZoneKey.LABEL] }));
+    const select = this.#shown.select(PlanAction.STEP_PARAMETER, zones, zone ?? zones[0]?.value, onChange);
+    select.dataset.field = key;
+    return this.#shown.label('zone', select);
   }
 
   /**
@@ -454,7 +779,8 @@ export class StepsView {
   /**
    * @param {Object} step A step.
    * @param {Object} field A field accepting a surface.
-   * @returns {Array<HTMLElement>} The choice of pose or surface and its controls.
+   * @returns {Array<HTMLElement>} The choice of a pose, a surface, a zone, an object to
+   *   put it on top of, a marker or a container to put it into, and its controls.
    */
   #destination(step, field) {
     const elements = this.#shown;
@@ -463,10 +789,19 @@ export class StepsView {
     const name = field[ActionFieldKey.NAME];
     const destination = StepsView.#value(step, field) ?? {};
     const placement = destination[DestinationKey.PLACEMENT] ?? PlacementMode.POSE;
-    const modes = Object.values(PlacementMode).map((mode) => ({ value: mode, label: PLACEMENT_LABELS[mode] }));
-    const controls = [this.#labelled(step, field, elements.select(PlanAction.STEP_PARAMETER, modes, placement, (value) => this.#edit(() => state.setPlacement(identifier, name, value))))];
+    const offered = Object.values(PlacementMode).filter((mode) => (mode !== PlacementMode.ZONE || state.zones().length > 0) && (mode !== PlacementMode.INTO || state.containerChoices(identifier).length > 0 || placement === PlacementMode.INTO));
+    const modes = offered.map((mode) => ({ value: mode, label: PLACEMENT_LABELS[mode] }));
+    const controls = [this.#labelled(step, field, elements.select(PlanAction.STEP_PARAMETER, modes, placement, (value) => this.#edit(() => this.#editor.state.setPlacement(identifier, name, value))))];
     const update = (changes) => this.#set(step, field, { ...destination, ...changes });
-    if (placement === PlacementMode.POSE) return [...controls, this.#poseRow(destination[DestinationKey.POSE], (pose) => update({ [DestinationKey.POSE]: pose }))];
+    if (placement === PlacementMode.POSE) return [...controls, this.#shown.poseRow(destination[DestinationKey.POSE], (pose) => update({ [DestinationKey.POSE]: pose }))];
+    if (placement === PlacementMode.MARKER) return [...controls, this.#shown.poseRow(destination[DestinationKey.POSE], (pose) => this.#edit(() => this.#editor.state.setTarget(identifier, name, pose)), true)];
+    if (placement === PlacementMode.ZONE) return [...controls, this.#zonePicker(destination[DestinationKey.ZONE], DestinationKey.ZONE, (zone) => update({ [DestinationKey.ZONE]: zone }))];
+    if (placement === PlacementMode.ON_TOP_OF || placement === PlacementMode.INTO) {
+      const supports = placement === PlacementMode.INTO ? state.containerChoices(identifier) : state.supportChoices(identifier);
+      const select = elements.select(PlanAction.STEP_PARAMETER, supports, destination[DestinationKey.OBJECT] ?? supports[0]?.value, (value) => update({ [DestinationKey.OBJECT]: value }));
+      select.dataset.field = DestinationKey.OBJECT;
+      return [...controls, elements.label('object', select)];
+    }
     const types = state.catalog[PlanBuilderCatalogKey.SURFACE_TYPES].map((type) => ({ value: type, label: type }));
     const surfaceType = destination[DestinationKey.SURFACE_TYPE];
     const named = (this.#editor.surfaces().get(surfaceType) ?? []).map((surface) => ({ value: surface, label: surface }));
@@ -490,33 +825,11 @@ export class StepsView {
     const name = field[ActionFieldKey.NAME];
     const label = elements.create('span', 'field-name', field[ActionFieldKey.LABEL]);
     label.title = field[ActionFieldKey.DOCUMENTATION] || name;
-    const row = this.#poseRow(StepsView.#value(step, field), (pose) => this.#set(step, field, pose));
+    const row = this.#shown.poseRow(StepsView.#value(step, field), (pose) => this.#set(step, field, pose));
     row.dataset.field = name;
     const capture = elements.button('Use the robot’s live pose', PlanAction.USE_LIVE_POSE, () => this.#editor.useLivePose(identifier, name));
     capture.dataset.field = name;
     return [label, row, capture];
-  }
-
-  /**
-   * @param {Array<number>|undefined} pose A pose, or undefined for none yet.
-   * @param {function(Array<number>): void} onChange Called with the edited pose.
-   * @returns {HTMLElement} The controls of the pose's position and heading.
-   */
-  #poseRow(pose, onChange) {
-    const elements = this.#shown;
-    const target = pose ?? PlanPose.of(0, 0, 0, 0);
-    const position = PlanPose.position(target);
-    const row = elements.create('div', 'pose-row');
-    const coordinates = ['x', 'y', 'z'].map((axis, index) =>
-      elements.number(axis, position[index], PlanAction.POSE, (value) => {
-        const moved = [...position];
-        moved[index] = value;
-        onChange(PlanPose.moved(target, moved));
-      }),
-    );
-    const heading = elements.number('yaw°', PlanPose.degrees(PlanPose.yaw(target)), PlanAction.POSE, (value) => onChange(PlanPose.turned(target, PlanPose.radians(value))));
-    row.append(...coordinates, heading);
-    return row;
   }
 
   /**
@@ -558,6 +871,11 @@ export class StepsView {
       this.#add(action, index);
       return;
     }
+    const skill = DragText.valueOf(text, DragKind.SKILL);
+    if (skill !== null) {
+      this.#addSkill(skill, index);
+      return;
+    }
     const sentence = DragText.valueOf(text, DragKind.CONSTRAINT);
     if (sentence !== null && identifier !== undefined) this.#editor.attachConstraint(identifier, sentence);
   }
@@ -571,6 +889,14 @@ export class StepsView {
   }
 
   /**
+   * @param {string} skill A skill of the robot profile.
+   * @param {number} index Where the step goes.
+   */
+  #addSkill(skill, index) {
+    this.#edit(() => this.#editor.state.addSkill(skill, index));
+  }
+
+  /**
    * @param {function(): void} change A change of the plan.
    */
   #edit(change) {
@@ -581,6 +907,8 @@ export class StepsView {
    * Remove every listener.
    */
   dispose() {
+    this.#paletteEntries.dispose();
+    this.#cards.dispose();
     this.#shown.dispose();
     this.#frame.dispose();
   }

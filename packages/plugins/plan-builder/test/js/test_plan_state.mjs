@@ -16,6 +16,9 @@ import {
   PlannedRobotKey,
   PlanStepKey,
   RobotModelKey,
+  RobotProfileKey,
+  RunMode,
+  SkillKey,
   StepConstraintKey,
 } from 'cramera-viewer/protocol.js';
 import { IdentityPrefix, NEW_PLAN_NAME, PlanRefused, PlanState } from '../../src/cramera_plan_builder/web/builder/plan-state.js';
@@ -42,6 +45,18 @@ test('a new plan starts without a robot', () => {
   assert.deepEqual(state.robots(), []);
   assert.equal(state.activeRobot(), null);
   assert.equal(state.document[PlanKey.SELECTED_ROBOT], undefined);
+});
+
+test('a restored document replaces the plan, its edited robot included, and keeps the palette\'s mode', () => {
+  const state = PlanState.empty(catalog(), 'lab', 'tracy');
+  const before = state.document;
+  state.setDeveloperMode(true);
+  state.addRobot('pr2');
+  state.selectRobot(`${IdentityPrefix.ROBOT}2`);
+  state.restore(before);
+  assert.deepEqual(state.document, before);
+  assert.equal(state.activeRobot()[PlannedRobotKey.IDENTIFIER], `${IdentityPrefix.ROBOT}1`);
+  assert.equal(state.developerMode(), true);
 });
 
 test('a new plan asked for a model starts with one robot of it, by its saved name too', () => {
@@ -95,22 +110,66 @@ test('an enumeration offers the robot its own choices', () => {
   assert.deepEqual(state.choices(state.activeRobot(), motion), motion[ActionFieldKey.MEMBERS]);
 });
 
+test('a new object starts at the pose given, or ahead of the robot without one', () => {
+  const state = PlanState.empty(catalog(), 'lab', 'pr2');
+  const spot = PlanPose.of(0.5, -0.25, 0.88, 0);
+  const placed = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER], spot);
+  assert.deepEqual(state.object(placed)[PlannedObjectKey.POSE], spot);
+  const ahead = state.addObject(objectModel(state, 0)[ObjectModelKey.IDENTIFIER]);
+  assert.notDeepEqual(state.object(ahead)[PlannedObjectKey.POSE], spot);
+});
+
 // %% steps
 
-test('a new step can run right away', () => {
+test('a new step can run right away once its object is chosen', () => {
   const state = PlanState.empty(catalog(), 'lab', 'pr2');
   const arms = model(state, 'pr2')[RobotModelKey.CHOICES].arms;
-  state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
   const steps = ['park_arms', 'move_torso', 'pick_up', 'place', 'set_gripper'].map((action) => state.addStep(action));
+  for (const step of [steps[2], steps[3]]) state.setValue(step, 'object_designator', milk);
   const [park, torso, pick, place, gripper] = steps.map((identifier) => values(state, identifier));
   assert.equal(park.arm, arms[0]);
   assert.equal(torso.torso_state, model(state, 'pr2')[RobotModelKey.CHOICES].torso_state[0]);
-  assert.equal(pick.object_designator, state.objects()[0][PlannedObjectKey.IDENTIFIER]);
+  assert.equal(pick.object_designator, milk);
   assert.equal(pick.grasp_description, undefined);
   assert.equal(place.target_location[DestinationKey.PLACEMENT], PlacementMode.POSE);
   assert.ok(PlanPose.isPose(place.target_location[DestinationKey.POSE]));
   assert.deepEqual(Object.keys(gripper), ['gripper', 'motion']);
   for (const identifier of steps) assert.deepEqual(state.problems(state.step(identifier)), []);
+});
+
+test('a new step leaves its object for the person to choose, and needs it', () => {
+  const state = PlanState.empty(catalog(), 'lab', 'pr2');
+  state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const pick = state.addStep('pick_up');
+  const place = state.addStep('place');
+  assert.equal(values(state, pick).object_designator, undefined);
+  assert.equal(values(state, place).object_designator, undefined);
+  assert.match(state.problems(state.step(pick)).join(' '), /Needs a value for/);
+  assert.match(state.problems(state.step(place)).join(' '), /Needs a value for/);
+  assert.doesNotMatch(state.problems(state.step(place)).join(' '), /cannot be/);
+});
+
+test('choosing a put-down step\'s object puts its target beside the object', () => {
+  const state = PlanState.empty(catalog(), 'lab', 'pr2');
+  const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const place = state.addStep('place');
+  state.setValue(place, 'object_designator', milk);
+  const target = values(state, place).target_location;
+  assert.equal(target[DestinationKey.PLACEMENT], PlacementMode.POSE);
+  assert.ok(PlanPose.isPose(target[DestinationKey.POSE]));
+  assert.deepEqual(state.problems(state.step(place)), []);
+  const chosen = PlanPose.of(1, 1, 1, 0);
+  state.setTarget(place, 'target_location', chosen);
+  state.setValue(place, 'object_designator', milk);
+  assert.deepEqual(values(state, place).target_location[DestinationKey.POSE], chosen);
+});
+
+test('a step of a skill leaves its object for the person to choose', () => {
+  const state = profiled();
+  state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const step = state.step(state.addSkill('pick'));
+  assert.equal(step[PlanStepKey.VALUES].object_designator, undefined);
 });
 
 test('a pose target goes ahead of the robot, the next one beyond the last', () => {
@@ -156,8 +215,9 @@ test('a value is set and left to the default', () => {
 
 test('putting an object on a surface names a surface type, back at a pose a pose', () => {
   const state = PlanState.empty(catalog(), 'lab', 'pr2');
-  state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
   const transport = state.addStep('transport');
+  state.setValue(transport, 'object_designator', milk);
   state.setPlacement(transport, 'target_location', PlacementMode.SURFACE);
   const destination = values(state, transport).target_location;
   assert.equal(destination[DestinationKey.SURFACE_TYPE], state.catalog[PlanBuilderCatalogKey.SURFACE_TYPES][0]);
@@ -171,6 +231,7 @@ test('a step names its pose targets, a put-down one with its object', () => {
   const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
   const look = state.step(state.addStep('look_at'));
   const place = state.addStep('place');
+  state.setValue(place, 'object_designator', milk);
   assert.deepEqual(state.targets(look).map((target) => [target.field, target.object]), [['target', undefined]]);
   assert.deepEqual(state.targets(state.step(place)).map((target) => [target.field, target.object]), [['target_location', milk]]);
   const pose = PlanPose.of(1, 1, 1, 0);
@@ -202,8 +263,9 @@ test('a step that no longer fits its action names each problem', () => {
 
 test('values of the wrong type are problems', () => {
   const state = PlanState.empty(catalog(), 'lab', 'pr2');
-  state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
   const pick = state.addStep('pick_up');
+  state.setValue(pick, 'object_designator', milk);
   for (const [name, value] of [['object_designator', 'bowl'], ['tolerate_grasp_stall', 'yes'], ['grasp_description', 'top'], ['object_friction', 'much']]) {
     const original = values(state, pick)[name] ?? null;
     state.setValue(pick, name, value);
@@ -214,6 +276,7 @@ test('values of the wrong type are problems', () => {
   state.setValue(look, 'target', [1, 2]);
   assert.equal(state.problems(state.step(look)).length, 1);
   const transport = state.addStep('transport');
+  state.setValue(transport, 'object_designator', milk);
   state.setValue(transport, 'target_location', { [DestinationKey.PLACEMENT]: PlacementMode.SURFACE });
   assert.equal(state.problems(state.step(transport)).length, 1);
 });
@@ -300,6 +363,7 @@ test('removing an object moves its steps to the next object, or leaves them with
   const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
   const knife = state.addObject(objectModel(state, 0)[ObjectModelKey.IDENTIFIER]);
   const pick = state.addStep('pick_up');
+  state.setValue(pick, 'object_designator', milk);
   state.removeObject(milk);
   assert.equal(values(state, pick).object_designator, knife);
   assert.equal(state.stepObject(state.step(pick)), knife);
@@ -318,6 +382,69 @@ test('an object takes a pose and a colour', () => {
   assert.equal(state.object(milk)[PlannedObjectKey.COLOR], undefined);
 });
 
+// %% what a robot holds
+
+const TOOL_FRAME = 'robot_1/l_gripper_tool_frame';
+
+/**
+ * @returns {{state: PlanState, robot: string, milk: string, knife: string}} A plan
+ *   whose robot starts holding the milk, beside a knife.
+ */
+function holdingMilk() {
+  const state = PlanState.empty(catalog(), 'lab', 'pr2');
+  const robot = state.activeRobot()[PlannedRobotKey.IDENTIFIER];
+  const milk = state.addObject(objectModel(state, 1)[ObjectModelKey.IDENTIFIER]);
+  const knife = state.addObject(objectModel(state, 0)[ObjectModelKey.IDENTIFIER]);
+  state.setRobotHeldObjects(robot, { [milk]: TOOL_FRAME });
+  return { state, robot, milk, knife };
+}
+
+const held = (state, robot) => state.robot(robot)[PlannedRobotKey.HELD_OBJECTS];
+
+test('a robot starts holding the objects it is given', () => {
+  const { state, robot, milk } = holdingMilk();
+  assert.deepEqual(held(state, robot), { [milk]: TOOL_FRAME });
+  assert.equal(state.document[PlanKey.ROBOTS][0][PlannedRobotKey.HELD_OBJECTS][milk], TOOL_FRAME);
+});
+
+test('moving a held object takes it out of the gripper, moving another keeps it there', () => {
+  const { state, robot, milk, knife } = holdingMilk();
+  state.setObjectPose(knife, PlanPose.of(1, 2, 3, 0));
+  assert.deepEqual(held(state, robot), { [milk]: TOOL_FRAME });
+  state.setObjectPose(milk, PlanPose.of(1, 2, 3, 0));
+  assert.deepEqual(held(state, robot), {});
+});
+
+test('removing a held object takes it out of the gripper', () => {
+  const { state, robot, milk } = holdingMilk();
+  state.removeObject(milk);
+  assert.deepEqual(held(state, robot), {});
+});
+
+test('a robot changing its model or its posture holds nothing', () => {
+  const posed = holdingMilk();
+  posed.state.setRobotPosture(posed.robot, { 'robot_1/torso_lift_joint': 0.1 });
+  assert.deepEqual(held(posed.state, posed.robot), {});
+  const changed = holdingMilk();
+  changed.state.setRobotModel(changed.robot, 'tracy');
+  assert.deepEqual(held(changed.state, changed.robot), {});
+});
+
+test('a robot remembers the mode of the run it was continued from until its posture or model changes', () => {
+  const continued = (state, robot) => state.robot(robot)[PlannedRobotKey.CONTINUED_FROM];
+  const posed = holdingMilk();
+  posed.state.setRobotContinuedFrom(posed.robot, RunMode.PERFORM);
+  assert.equal(continued(posed.state, posed.robot), RunMode.PERFORM);
+  posed.state.setObjectPose(posed.milk, PlanPose.of(1, 2, 3, 0));
+  assert.equal(continued(posed.state, posed.robot), RunMode.PERFORM);
+  posed.state.setRobotPosture(posed.robot, { 'robot_1/torso_lift_joint': 0.1 });
+  assert.equal(PlannedRobotKey.CONTINUED_FROM in posed.state.robot(posed.robot), false);
+  const changed = holdingMilk();
+  changed.state.setRobotContinuedFrom(changed.robot, RunMode.SIMULATE);
+  changed.state.setRobotModel(changed.robot, 'tracy');
+  assert.equal(continued(changed.state, changed.robot), undefined);
+});
+
 test('fields are set and left out', () => {
   const state = PlanState.empty(catalog(), 'lab', 'pr2');
   state.setField(PlanKey.TASK, 'Carry the milk');
@@ -334,4 +461,56 @@ test('a saved plan is edited as it was saved', () => {
   assert.throws(() => reopened.robot('robot_9'), PlanRefused);
   assert.throws(() => reopened.step('step_9'), PlanRefused);
   assert.throws(() => reopened.object('milk'), PlanRefused);
+});
+
+// %% skills of the robot profile
+
+const PROFILE = {
+  [RobotProfileKey.ROBOT]: 'tracy',
+  [RobotProfileKey.LABEL]: 'Tracy',
+  [RobotProfileKey.SKILLS]: [
+    { [SkillKey.IDENTIFIER]: 'park', [SkillKey.LABEL]: 'Park arms', [SkillKey.ACTION]: 'park_arms', [SkillKey.VALUES]: { arm: 'both' }, [SkillKey.FIELDS]: [] },
+    { [SkillKey.IDENTIFIER]: 'pick', [SkillKey.LABEL]: 'Pick', [SkillKey.ACTION]: 'pick_up', [SkillKey.FIELDS]: ['object_designator'] },
+  ],
+};
+const profiled = () => PlanState.empty({ ...catalog(), [PlanBuilderCatalogKey.PROFILE]: PROFILE }, 'lab', 'tracy');
+
+test('with a profile of skills the palette offers the skills the robot can take', () => {
+  const state = profiled();
+  assert.equal(state.curated(), true);
+  assert.deepEqual(state.offeredSkills(state.activeRobot()).map((skill) => skill[SkillKey.IDENTIFIER]), ['park', 'pick']);
+});
+
+test('a step of a skill names the skill and starts with its values', () => {
+  const state = profiled();
+  const identifier = state.addSkill('park');
+  const step = state.step(identifier);
+  assert.equal(step[PlanStepKey.SKILL], 'park');
+  assert.equal(step[PlanStepKey.ACTION], 'park_arms');
+  assert.equal(step[PlanStepKey.VALUES].arm, 'both');
+  assert.equal(state.stepLabel(step), 'Park arms');
+});
+
+test('a step of a skill shows only the fields the skill names', () => {
+  const state = profiled();
+  const step = state.step(state.addSkill('pick'));
+  assert.deepEqual(state.shownFields(step, state.schema('pick_up')).map((field) => field[ActionFieldKey.NAME]), ['object_designator']);
+});
+
+test('in developer mode the palette offers native actions and every field', () => {
+  const state = profiled();
+  const step = state.step(state.addSkill('pick'));
+  state.setDeveloperMode(true);
+  assert.equal(state.curated(), false);
+  assert.equal(state.shownFields(step, state.schema('pick_up')).length, state.schema('pick_up')[ActionSchemaKey.FIELDS].length);
+});
+
+test('an unknown skill is refused', () => {
+  assert.throws(() => profiled().addSkill('dance'), PlanRefused);
+});
+
+test('without a profile there are no skills and the palette offers native actions', () => {
+  const state = PlanState.empty(catalog(), 'lab', 'tracy');
+  assert.deepEqual(state.skills(), []);
+  assert.equal(state.curated(), false);
 });

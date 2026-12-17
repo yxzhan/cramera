@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cramera-mcp"
+version = "1.0.0"
+description = "An MCP server that lets external agents compose, validate and simulate plans through the plan builder's own routes, in simulation only."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Vanessa Hassouna" }]
+# The official MCP Python SDK (MIT); its Streamable HTTP transport brings Starlette and
+# uvicorn. The plan builder itself is reached over HTTP only, so neither the viewer nor
+# the CRAM workspace is a dependency.
+dependencies = ["cramera-protocol==1.0.0", "mcp>=2.3,<3", "typing_extensions>=4.8"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent"]
+
+[project.scripts]
+cramera-mcp = "cramera_mcp.server:main"
+
+[project.urls]
+Source = "https://github.com/AICOR-Solutions/cramera"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cramera_mcp = ["descriptions/*.md"]

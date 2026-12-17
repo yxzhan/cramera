@@ -54,6 +54,9 @@ jobs:
           - package: plugins/scene-builder
             module: cramera_scene_builder
             install: -e './packages/plugins/scene-builder[e57]'
+          - package: mcp
+            module: cramera_mcp
+            install: -e ./packages/mcp
           # CI has no CRAM workspace, so the plan builder's tests against it are not
           # collected and the coverage is measured over the modules that need none.
           - package: plugins/plan-builder

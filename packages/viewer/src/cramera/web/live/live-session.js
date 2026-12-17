@@ -1,18 +1,33 @@
 /**
  * A connection to a live publisher: polls its information, state, plan, statechart,
  * recording, the events its detectors saw, its debug markers and its collision checks,
- * keeps only the newest answers, and reports them to the application. A session waiting
- * for a robot task follows only a run of it.
+ * keeps only the newest answers, and reports them to the application. Where the viewer's
+ * update stream follows the publisher, the session takes each part from the stream as
+ * it changes and asks for nothing while the stream is open. A session waiting for a
+ * robot task follows only a run of it.
  */
 
 import { isRobotTask } from '../core/robot-task.js';
 import { RequestFailed } from '../core/viewer-api.js';
 import { Capability, CollisionChecksKey, LiveInfoKey, LiveRoute, LiveSceneKey, LiveStateKey, MarkerOverlayKey, ViewerEvent } from '../protocol.js';
+import { StreamState, liveTopic } from '../core/updates.js';
 
 /**
  * How often each part of the publisher is polled, in milliseconds.
  */
 export const PollInterval = Object.freeze({ INFO: 1000, STATE: 100, PLAN: 500, RECORDING: 1000, RESOLUTIONS: 400, QUERY_STEPS: 250, DETECTED_EVENTS: 500, MARKER_TOPICS: 2000 });
+
+/**
+ * How often each part is polled while the world rests, in milliseconds: a world whose
+ * state did not change for `REST_AFTER` is asked rarely, and at the full rate again as
+ * soon as a poll of its state sees it change.
+ */
+export const IdleInterval = Object.freeze({ INFO: 2000, STATE: 1000, PLAN: 2000, RECORDING: 2000, RESOLUTIONS: 2000, QUERY_STEPS: 2000, DETECTED_EVENTS: 2000, MARKER_TOPICS: 5000 });
+
+/**
+ * How long, in milliseconds, the world's state must stay unchanged before it rests.
+ */
+export const REST_AFTER = 2000;
 
 /**
  * How long a read may take before the publisher counts as busy, in milliseconds: a
@@ -143,6 +158,22 @@ export class LiveListener {
   }
 }
 
+/**
+ * The parts the session follows in the update stream, each with the reads it makes of
+ * the publisher; a part that arrives runs that read again.
+ */
+const STREAMED_PARTS = Object.freeze({
+  [LiveRoute.INFO]: (session) => session.pollInfo(),
+  [LiveRoute.STATE]: (session) => session.pollState(),
+  [LiveRoute.PLAN]: (session) => session.pollPlan(),
+  [LiveRoute.STATECHART]: (session) => session.pollPlan(),
+  [LiveRoute.RECORDING]: (session) => session.pollRecording(),
+  [LiveRoute.RESOLUTIONS]: (session) => session.pollResolutions(),
+  [LiveRoute.QUERY_STEPS]: (session) => session.pollQuerySteps(),
+  [LiveRoute.DETECTED_EVENTS]: (session) => session.pollDetectedEvents(),
+  [LiveRoute.MARKER_TOPICS]: (session) => session.pollMarkerTopics(),
+});
+
 // %% session
 
 export class LiveSession {
@@ -175,6 +206,31 @@ export class LiveSession {
    * @type {Array<number>}
    */
   #intervals = [];
+
+  /**
+   * The viewer's update stream of the publisher, or null to poll it.
+   * @type {import('../core/updates.js').UpdateStream|null}
+   */
+  #updates = null;
+
+  /**
+   * The prefix of the publisher's topics in the update stream.
+   * @type {string}
+   */
+  #topicPrefix = '';
+
+  /**
+   * Whether the session runs, between `start` and `stop`.
+   * @type {boolean}
+   */
+  #running = false;
+
+  /**
+   * The routes a part arrived for while their read was in flight, read again once it
+   * answered.
+   * @type {Set<string>}
+   */
+  #arrived = new Set();
 
   /**
    * The publisher's last information, or null while it does not answer.
@@ -226,6 +282,24 @@ export class LiveSession {
   #pending = new Set();
 
   /**
+   * When the world last changed, connected or was shown, by the session's clock.
+   * @type {number}
+   */
+  #changedAt = 0;
+
+  /**
+   * When each part was last polled, by its `PollInterval` name.
+   * @type {Map<string, number>}
+   */
+  #polledAt = new Map();
+
+  /**
+   * The session's clock, in milliseconds.
+   * @type {function(): number}
+   */
+  #clock;
+
+  /**
    * The robot task whose run the session follows, by `RobotTaskKey`, or null to follow
    * whatever runs.
    * @type {Object|null}
@@ -237,39 +311,88 @@ export class LiveSession {
    * @param {{setInterval: Function, clearInterval: Function}} timers Starts and stops timers.
    * @param {import('../core/event-bus.js').EventBus} bus The bus connection changes are published on.
    * @param {LiveListener} listener What the session reports to.
+   * @param {function(): number} clock The time in milliseconds.
+   * @param {import('../core/updates.js').UpdateStream|null} updates The viewer's update
+   *   stream of the publisher, or null to poll it.
+   * @param {string} topicPrefix The prefix of the publisher's topics in the stream,
+   *   such as `TopicPrefix.LIVE`.
    * @param {Object|null} wanted The robot task whose run to follow, by `RobotTaskKey`, or
    *   null to follow whatever runs.
    */
-  constructor(client, timers, bus, listener, wanted = null) {
+  constructor(client, timers, bus, listener, clock = () => Date.now(), updates = null, topicPrefix = '', wanted = null) {
     this.client = client;
     this.#timers = timers;
     this.#bus = bus;
     this.#listener = listener;
     this.#wanted = wanted;
+    this.#clock = clock;
+    this.#updates = updates;
+    this.#topicPrefix = topicPrefix;
+    if (!updates) return;
+    for (const [route, read] of Object.entries(STREAMED_PARTS)) updates.on(liveTopic(topicPrefix, route), () => this.#arrive(route, read));
+    updates.onState((state) => {
+      if (!this.#running) return;
+      if (state === StreamState.OPEN) this.#stopTimers();
+      else if (this.#intervals.length === 0) this.#startTimers();
+    });
   }
 
   /**
-   * Start polling.
+   * Start following the publisher: by the update stream, and by polling while the
+   * stream is not open.
    */
   start() {
     this.stop();
-    this.#every(PollInterval.INFO, () => this.pollInfo());
-    this.#every(PollInterval.STATE, () => this.pollState());
-    this.#every(PollInterval.PLAN, () => this.pollPlan());
-    this.#every(PollInterval.RECORDING, () => this.pollRecording());
-    this.#every(PollInterval.RESOLUTIONS, () => this.pollResolutions());
-    this.#every(PollInterval.QUERY_STEPS, () => this.pollQuerySteps());
-    this.#every(PollInterval.DETECTED_EVENTS, () => this.pollDetectedEvents());
-    this.#every(PollInterval.MARKER_TOPICS, () => this.pollMarkerTopics());
+    this.#running = true;
+    this.#changed();
+    if (this.#updates) {
+      this.#updates.follow(Object.keys(STREAMED_PARTS).map((route) => liveTopic(this.#topicPrefix, route)));
+      this.#updates.start();
+    }
+    if (!this.#updates?.open && this.#intervals.length === 0) this.#startTimers();
     this.pollInfo();
   }
 
-  /**
-   * Stop polling.
-   */
-  stop() {
+  #startTimers() {
+    this.#every('INFO', () => this.pollInfo());
+    this.#every('STATE', () => this.pollState());
+    this.#every('PLAN', () => this.pollPlan());
+    this.#every('RECORDING', () => this.pollRecording());
+    this.#every('RESOLUTIONS', () => this.pollResolutions());
+    this.#every('QUERY_STEPS', () => this.pollQuerySteps());
+    this.#every('DETECTED_EVENTS', () => this.pollDetectedEvents());
+    this.#every('MARKER_TOPICS', () => this.pollMarkerTopics());
+  }
+
+  #stopTimers() {
     for (const interval of this.#intervals) this.#timers.clearInterval(interval);
     this.#intervals = [];
+    this.#polledAt.clear();
+  }
+
+  /**
+   * A part of the publisher arrived in the update stream: read it, or once the read in
+   * flight answered.
+   * @param {string} route The part's `LiveRoute`.
+   * @param {function(LiveSession): Promise<void>} read Reads it and reports it.
+   */
+  #arrive(route, read) {
+    if (!this.#running) return;
+    if (this.#pending.has(route)) {
+      this.#arrived.add(route);
+      return;
+    }
+    read(this);
+  }
+
+  /**
+   * Stop following the publisher.
+   */
+  stop() {
+    this.#running = false;
+    this.#updates?.stop();
+    this.#arrived.clear();
+    this.#stopTimers();
     if (this.info) this.#bus.publish(ViewerEvent.LIVE_DISCONNECTED, null);
     this.info = null;
     this.busy = false;
@@ -298,10 +421,13 @@ export class LiveSession {
    * Tell the session that the publisher's scene is shown, so states apply to it.
    */
   sceneShown() {
+    this.#changed();
     this.#sceneShown = true;
     this.#sequenceNumber = -1;
     this.#markersVersion = null;
     this.#collisionChecksVersion = null;
+    // a world that rests sends no state again; the one the stream delivered applies now
+    if (this.#updates?.open) this.pollState();
   }
 
   /**
@@ -319,6 +445,7 @@ export class LiveSession {
     if (info === BUSY) return;
     const followed = info !== null && (!this.#wanted || isRobotTask(this.#wanted, info[LiveInfoKey.ROBOT_TASK] ?? null));
     if (!followed) {
+      if (this.info) this.#changed();
       if (this.info) this.#bus.publish(ViewerEvent.LIVE_DISCONNECTED, null);
       this.info = null;
       if (info === null) return;
@@ -327,8 +454,12 @@ export class LiveSession {
       this.#listener.showOtherRun(info);
       return;
     }
-    if (!this.info) this.#bus.publish(ViewerEvent.LIVE_CONNECTED, info);
+    const connected = !this.info;
+    if (connected) this.#changed();
+    if (connected) this.#bus.publish(ViewerEvent.LIVE_CONNECTED, info);
     this.info = info;
+    // the parts the stream delivered before the publisher was known are read now
+    if (connected && this.#updates?.open) for (const [route, read] of Object.entries(STREAMED_PARTS)) if (route !== LiveRoute.INFO) this.#arrive(route, read);
     const signature = info[LiveInfoKey.BUNDLE_SIGNATURE] ?? null;
     if (signature === this.#shownSignature) return;
     const scene = info[LiveInfoKey.SCENE] ?? (await this.#once(LiveRoute.LIVE_SCENE))?.[LiveSceneKey.SCENE];
@@ -348,6 +479,7 @@ export class LiveSession {
     const state = await this.#once(LiveRoute.STATE);
     if (!state) return;
     if (state[LiveStateKey.SEQUENCE_NUMBER] > this.#sequenceNumber) {
+      this.#changed();
       this.#sequenceNumber = state[LiveStateKey.SEQUENCE_NUMBER];
       this.#listener.showState(state);
     }
@@ -455,7 +587,8 @@ export class LiveSession {
    * @param {function(AbortSignal): Promise<Object>} read Reads the route, cancelled by
    *   the signal; a plain read by default.
    * @returns {Promise<Object|null|undefined>} The answer, null when the publisher did
-   *   not answer, undefined when a request to the route is still in flight.
+   *   not answer, undefined when a request to the route is still in flight or the open
+   *   update stream is yet to deliver the part.
    */
   async #once(route, read) {
     const answer = await this.#attempt(route, read);
@@ -472,10 +605,22 @@ export class LiveSession {
    */
   async #attempt(route, read = (signal) => this.client.read(route, signal)) {
     if (this.#pending.has(route)) return undefined;
+    // a part the open stream follows but did not deliver yet arrives on its own
+    const topic = liveTopic(this.#topicPrefix, route);
+    if (this.#updates?.open && this.#updates.follows(topic) && !this.#updates.knows(topic)) return undefined;
     this.#pending.add(route);
-    const answer = await read(AbortSignal.timeout(READ_TIMEOUT)).catch((error) => (isBusy(error) ? BUSY : null));
+    const ask = this.#updates ? (signal) => this.#updates.read(topic, () => read(signal)) : read;
+    const answer = await ask(AbortSignal.timeout(READ_TIMEOUT)).catch((error) => (isBusy(error) ? BUSY : null));
     this.#pending.delete(route);
+    if (this.#arrived.delete(route)) queueMicrotask(() => this.#arrive(route, STREAMED_PARTS[route]));
     return answer;
+  }
+
+  /**
+   * Note that the world changed, so every part is polled at its full rate again.
+   */
+  #changed() {
+    this.#changedAt = this.#clock();
   }
 
   /**
@@ -489,10 +634,18 @@ export class LiveSession {
   }
 
   /**
-   * @param {number} milliseconds The interval.
-   * @param {function(): void} poll The poll to repeat.
+   * @param {string} part The part's name in `PollInterval` and `IdleInterval`.
+   * @param {function(): Promise<void>} poll The poll to repeat: at the part's full rate, and at
+   *   its idle interval while the world rests.
    */
-  #every(milliseconds, poll) {
-    this.#intervals.push(this.#timers.setInterval(poll, milliseconds));
+  #every(part, poll) {
+    const tick = () => {
+      const now = this.#clock();
+      const rests = now - this.#changedAt >= REST_AFTER;
+      if (rests && now - (this.#polledAt.get(part) ?? -Infinity) < IdleInterval[part]) return;
+      this.#polledAt.set(part, now);
+      return poll();
+    };
+    this.#intervals.push(this.#timers.setInterval(tick, PollInterval[part]));
   }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import * as THREE from 'three';
 
-import { PluginContext, PluginModules, PluginWithoutRegistration } from '../../src/cramera/web/app/plugin-modules.js';
+import { PluginContext, PluginModules, PluginWithoutRegistration, WorldOffer, WorldOffers } from '../../src/cramera/web/app/plugin-modules.js';
 import { PanelHost, SidePanel } from '../../src/cramera/web/panels/panel-host.js';
 import { FakeDocument } from './support/fake-document.mjs';
 import { MeshLoading, meshFormatOf, paintBareCollada, UnsupportedMeshFormat } from '../../src/cramera/web/scene/mesh-loading.js';
@@ -81,6 +81,30 @@ test('a plugin the header links to adds its panel without a tab, shown only on r
 test('a plugin module without register is refused', async () => {
   const info = { [ViewerInfoKey.PLUGINS]: [{ [PluginKey.NAME]: 'broken', [PluginKey.MODULE]: '/x.js' }] };
   await assert.rejects(new PluginModules(async () => ({})).register(info, new PluginContext(), (path) => path), PluginWithoutRegistration);
+});
+
+// %% offered worlds
+
+test('the scene page follows the first world a plugin offers', async () => {
+  const offers = new WorldOffers();
+  const asked = [];
+  offers.offer(async () => { asked.push('none'); return null; });
+  offers.offer(async () => { asked.push('twin'); return new WorldOffer('http://127.0.0.1:8765', 'Loading the world…', 'The world, live.', 'The world is gone.'); });
+  offers.offer(async () => { asked.push('later'); return new WorldOffer('http://elsewhere'); });
+  const world = await offers.first();
+  assert.equal(world.address, 'http://127.0.0.1:8765');
+  assert.equal(world.following, 'The world, live.');
+  assert.deepEqual(asked, ['none', 'twin']);
+});
+
+test('without an offered world the scene page shows its scenes as before', async () => {
+  assert.equal(await new WorldOffers().first(), null);
+});
+
+test('plugins offer worlds through their context, the header-linked ones too', async () => {
+  const context = new PluginContext('bus', new PanelHost(new FakeDocument().createElement('section')), 'api', 'view', 'query', {});
+  context.withoutTabs().worlds.offer(async () => new WorldOffer('http://twin'));
+  assert.equal((await context.worlds.first()).address, 'http://twin');
 });
 
 // %% meshes

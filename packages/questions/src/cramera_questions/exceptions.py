@@ -42,6 +42,29 @@ class MissingParameter(QuestionError):
         return f"The request needs the parameter {self.parameter!r}."
 
 
+@dataclass
+class UnknownScope(QuestionError):
+    """
+    A body of knowledge that is not on offer.
+    """
+
+    scope: str
+    """
+    The scope that was asked.
+    """
+
+    offered: List[str]
+    """
+    The scopes on offer.
+    """
+
+    def status(self) -> HTTPStatus:
+        return HTTPStatus.NOT_FOUND
+
+    def message(self) -> str:
+        return f"No knowledge of the scope {self.scope!r} is offered; ask one of {self.offered}."
+
+
 # %% installation
 
 

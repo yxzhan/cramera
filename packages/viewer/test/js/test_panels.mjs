@@ -57,6 +57,19 @@ test('details name the scene and every file that could not be loaded', () => {
   assert.match(text, /10 at 5 per second/);
 });
 
+test('details of a live world leave out its reserved name and its single frame, and say how to pick a part', () => {
+  const document = new FakeDocument();
+  const details = new DetailsPanel(document);
+  details.show({ name: '__live__', description: { [SceneKey.MODELS]: [{ name: 'tracy' }] }, frames: { frameCount: 1, framesPerSecond: 1 }, missingFiles: () => [] });
+  const text = details.panel.element.innerText;
+  assert.doesNotMatch(text, /__live__/);
+  assert.doesNotMatch(text, /per second/);
+  assert.match(text, /Click a part in the 3D view/);
+  details.showSelection({ kind: 'link', name: 'robot_1/table', model: 'tracy' });
+  assert.match(details.panel.element.innerText, /Part\s*robot_1\/table/);
+  assert.doesNotMatch(details.panel.element.innerText, /Click a part/);
+});
+
 // %% picker
 
 test('the scene picker offers the recorded combinations and reports the chosen bundle', () => {
@@ -309,4 +322,92 @@ test('the scene picker hides when there are no scenes to choose', () => {
   const root = document.createElement('nav');
   new ScenePickerView(root, new SceneChoice({}), () => {});
   assert.equal(root.hidden, true);
+});
+
+// %% panels a product names
+
+test('a product names the panels that get a tab, in its order; the others are shown only on request', async () => {
+  const { PanelHost: Host, SidePanel: Panel } = await import('../../src/cramera/web/panels/panel-host.js');
+  const document = new FakeDocument();
+  const root = document.createElement('aside');
+  const host = new Host(root);
+  host.limitTabs(['knowledge', 'details']);
+  const panel = (name) => new Panel(name, name, document.createElement('section'));
+  for (const name of ['segmind', 'details', 'live', 'knowledge']) host.add(panel(name));
+  const tabs = root.children[0].children;
+  assert.deepEqual(tabs.map((tab) => tab.textContent), ['knowledge', 'details']);
+  host.showFirst();
+  assert.equal(host.shown, 'knowledge');
+  assert.equal(host.tabbed('segmind'), false);
+  host.show('live');
+  assert.equal(host.shown, 'live');
+});
+
+test('without a limit every panel gets a tab in the order added', async () => {
+  const { PanelHost: Host, SidePanel: Panel } = await import('../../src/cramera/web/panels/panel-host.js');
+  const document = new FakeDocument();
+  const root = document.createElement('aside');
+  const host = new Host(root);
+  host.limitTabs(null);
+  for (const name of ['segmind', 'details']) host.add(new Panel(name, name, document.createElement('section')));
+  assert.deepEqual(root.children[0].children.map((tab) => tab.textContent), ['segmind', 'details']);
+  host.showFirst();
+  assert.equal(host.shown, 'segmind');
+});
+
+// %% the Knowledge panel
+
+test('the Knowledge panel shows one view at a time, the first added first', async () => {
+  const { KnowledgePanel, KnowledgePanelName } = await import('../../src/cramera/web/panels/knowledge-panel.js');
+  const document = new FakeDocument();
+  const knowledge = new KnowledgePanel(document);
+  const kinematics = document.createElement('div');
+  const plan = document.createElement('div');
+  knowledge.addView('kinematics', 'Kinematics', kinematics);
+  knowledge.addView('plan', 'Plan', plan);
+  assert.equal(knowledge.panel.identifier, KnowledgePanelName.IDENTITY);
+  assert.equal(knowledge.shown, 'kinematics');
+  assert.equal(plan.hidden, true);
+  const buttons = knowledge.panel.element.findAll((child) => child.tagName === 'BUTTON');
+  buttons[1].click();
+  assert.equal(knowledge.shown, 'plan');
+  assert.equal(kinematics.hidden, true);
+  assert.deepEqual(buttons.map((button) => button.getAttribute('aria-pressed')), ['false', 'true']);
+});
+
+test('the classes view embeds the ontology browser only once it is shown', async () => {
+  const { ClassesView, KnowledgePanel } = await import('../../src/cramera/web/panels/knowledge-panel.js');
+  const document = new FakeDocument();
+  const knowledge = new KnowledgePanel(document);
+  knowledge.addView('kinematics', 'Kinematics', document.createElement('div'));
+  knowledge.addClasses();
+  const frames = () => knowledge.panel.element.findAll((child) => child.tagName === 'IFRAME');
+  assert.equal(frames().length, 0);
+  knowledge.show(ClassesView.IDENTITY);
+  knowledge.show('kinematics');
+  knowledge.show(ClassesView.IDENTITY);
+  assert.equal(frames().length, 1);
+  assert.match(frames()[0].src, /cram_owlviz/);
+});
+
+test('a docked card sits above the views', async () => {
+  const { KnowledgePanel } = await import('../../src/cramera/web/panels/knowledge-panel.js');
+  const document = new FakeDocument();
+  const knowledge = new KnowledgePanel(document);
+  const card = document.createElement('section');
+  knowledge.dock(card);
+  const [dock] = knowledge.panel.element.children;
+  assert.equal(dock.hidden, false);
+  assert.deepEqual(dock.children, [card]);
+});
+
+test('a plugin the top bar links to may still give a panel about the scene a tab', async () => {
+  const { PanelHost: Host, SidePanel: Panel } = await import('../../src/cramera/web/panels/panel-host.js');
+  const document = new FakeDocument();
+  const root = document.createElement('aside');
+  const host = new Host(root);
+  const untabbed = host.withoutTabs();
+  untabbed.add(new Panel('page', 'Page', document.createElement('section')));
+  untabbed.addTab(new Panel('robot', 'Robot', document.createElement('section')));
+  assert.deepEqual(root.children[0].children.map((tab) => tab.textContent), ['Robot']);
 });

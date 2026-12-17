@@ -21,14 +21,22 @@ from cramera.http.messages import (
 )
 from cramera.http.origin import OriginPolicy
 from cramera.http.server import RequestAnswerer
-from cramera.plugins import PageEntry, PanelEntry, PluginLoader
+from cramera.plugins import PLUGIN_API_VERSION, PageEntry, PanelEntry, PluginLoader
 from cramera_protocol.browser import BrowserModule
 from cramera_protocol.bundle.files import BundleFile
 from cramera_protocol.bundle.index import ReservedSceneName, SceneIndex
 from cramera_protocol.live import Capability
+from cramera_protocol.version import ProtocolVersion
 from cramera_protocol.viewer import NavigationGroup, ViewerInfo, ViewerRoute
 
-from .dataset.plugins import FactoryEntryPoint, QuestionPlugin, SilentPlugin
+from .dataset.plugins import (
+    BrokenEntryPoint,
+    FactoryEntryPoint,
+    FuturePlugin,
+    QuestionPlugin,
+    RecordingPlugin,
+    SilentPlugin,
+)
 
 HEADERS = {Header.HOST: "localhost"}
 """
@@ -67,6 +75,39 @@ def test_info_names_the_viewer_and_its_plugins(plugged):
     assert info.plugins[0].capabilities == [Capability.QUESTIONS]
     assert info.plugins[1].module is None
     assert [plugin.navigation for plugin in info.plugins] == [None, None]
+
+
+def test_info_names_the_deployments_build_it_was_given(catalog, locations):
+    application = ViewerApplication(
+        catalog=catalog, locations=locations, deployment="03a7259-20261112-1830"
+    )
+    answerer = RequestAnswerer(router=application.router(), policy=OriginPolicy())
+
+    info = ViewerInfo.from_json(json.loads(get(answerer, ViewerRoute.INFO).body))
+
+    assert info.deployment == "03a7259-20261112-1830"
+
+
+def test_info_names_the_pages_the_top_bar_is_limited_to(catalog, locations):
+    application = ViewerApplication(
+        catalog=catalog, locations=locations, navigation=["scene", "plan-builder"]
+    )
+    answerer = RequestAnswerer(router=application.router(), policy=OriginPolicy())
+
+    info = ViewerInfo.from_json(json.loads(get(answerer, ViewerRoute.INFO).body))
+
+    assert info.navigation == ["scene", "plan-builder"]
+
+
+def test_info_names_no_limit_by_default(plugged):
+    info = ViewerInfo.from_json(json.loads(get(plugged, ViewerRoute.INFO).body))
+    assert info.navigation is None
+
+
+def test_a_header_module_is_named_as_a_route_of_the_plugins_files():
+    plugin = QuestionPlugin(header="header.js")
+    assert plugin.info().header == f"{ViewerRoute.PLUGIN_FILES}questions/header.js"
+    assert QuestionPlugin().info().header is None
 
 
 def test_a_page_entry_names_the_plugins_page_as_a_viewer_route():
@@ -202,6 +243,12 @@ def test_the_packaged_page_exists(answerer):
     assert get(answerer, "/").status is HTTPStatus.OK
 
 
+def test_the_plugin_sdk_is_served_as_a_module(answerer):
+    answer = get(answerer, "/sdk/v1/index.js")
+    assert answer.status is HTTPStatus.OK
+    assert answer.media_type is MediaType.JAVASCRIPT
+
+
 # %% loading plugins
 
 
@@ -213,6 +260,13 @@ def test_closing_the_application_closes_every_plugin(catalog, locations, plugin)
     assert plugin.closings == 1
 
 
+def test_plugins_start_once_every_plugins_routes_are_built(catalog, locations):
+    events = []
+    plugins = [RecordingPlugin("first", events), RecordingPlugin("second", events)]
+    ViewerApplication(catalog=catalog, locations=locations, plugins=plugins).router()
+    assert events == ["first routes", "second routes", "first start", "second start"]
+
+
 def test_plugins_are_loaded_from_entry_points_sorted_by_name():
     loader = PluginLoader(
         entry_points=[
@@ -221,6 +275,36 @@ def test_plugins_are_loaded_from_entry_points_sorted_by_name():
         ]
     )
     assert [plugin.name() for plugin in loader.load()] == ["questions", "silent"]
+
+
+def test_a_plugin_that_fails_to_load_is_reported_and_the_others_still_load():
+    plugins = PluginLoader(
+        entry_points=[BrokenEntryPoint("broken"), FactoryEntryPoint(SilentPlugin())]
+    ).load()
+    assert [plugin.name() for plugin in plugins] == ["broken", "silent"]
+    broken = plugins[0].info()
+    assert "broken_dependency" in broken.error
+    assert broken.module is None and broken.navigation is None
+    assert plugins[1].info().error is None
+
+
+def test_a_plugin_written_for_another_major_api_version_is_refused_saying_why():
+    [plugin] = PluginLoader(entry_points=[FactoryEntryPoint(FuturePlugin())]).load()
+    error = plugin.info().error
+    assert "plugin API 2.0" in error
+    assert f"offers {PLUGIN_API_VERSION.to_json()}" in error
+    assert plugin.routes(None) == []
+
+
+def test_a_plugin_of_the_viewers_major_api_version_loads():
+    written_for = ProtocolVersion(
+        PLUGIN_API_VERSION.major, PLUGIN_API_VERSION.minor + 1
+    )
+    [plugin] = PluginLoader(
+        entry_points=[FactoryEntryPoint(FuturePlugin(written_for=written_for))]
+    ).load()
+    assert plugin.info().error is None
+    assert SilentPlugin().api_version() == PLUGIN_API_VERSION
 
 
 def test_installed_entry_points_are_read_by_default():
@@ -244,3 +328,19 @@ def test_two_plugins_with_one_name_are_refused():
     )
     with pytest.raises(DuplicatePlugin):
         loader.load()
+
+
+def test_info_names_the_side_panels_the_scene_page_is_limited_to(catalog, locations):
+    application = ViewerApplication(
+        catalog=catalog, locations=locations, scene_panels=["robot", "knowledge"]
+    )
+    answerer = RequestAnswerer(router=application.router(), policy=OriginPolicy())
+
+    info = ViewerInfo.from_json(json.loads(get(answerer, ViewerRoute.INFO).body))
+
+    assert info.scene_panels == ["robot", "knowledge"]
+
+
+def test_info_names_no_limit_of_the_side_panels_by_default(plugged):
+    info = ViewerInfo.from_json(json.loads(get(plugged, ViewerRoute.INFO).body))
+    assert info.scene_panels is None
